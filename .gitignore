@@ -5,3 +5,11 @@ dist
 coverage
 *.tsbuildinfo
 .DS_Store
+
+# Local control plane & working docs
+docs/
+
+# Local agent tooling & skills
+.agents/
+.claude/
+skills-lock.json
