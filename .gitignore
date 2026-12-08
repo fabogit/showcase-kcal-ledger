@@ -6,10 +6,12 @@ coverage
 *.tsbuildinfo
 .DS_Store
 
-# Local control plane & working docs
-docs/
+# Local control plane & working docs (keep docs/adr/ tracked)
+docs/*
+!docs/adr/
 
 # Local agent tooling & skills
+AGENTS.md
 .agents/
 .claude/
 skills-lock.json
