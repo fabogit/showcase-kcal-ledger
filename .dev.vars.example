@@ -1,0 +1,7 @@
+# Generate OWNER_PASSPHRASE_HASH and SESSION_SECRET with:
+#   node scripts/hash-passphrase.mjs
+# Rotate both together on production via:
+#   wrangler secret put OWNER_PASSPHRASE_HASH
+#   wrangler secret put SESSION_SECRET
+OWNER_PASSPHRASE_HASH=
+SESSION_SECRET=

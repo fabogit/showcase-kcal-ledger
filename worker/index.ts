@@ -1,11 +1,165 @@
-export default {
-  fetch(request: Request): Response {
-    const url = new URL(request.url);
+import { Hono, type Context } from "hono";
+import { secureHeaders } from "hono/secure-headers";
+import {
+  LoginRequestSchema,
+  type AuthStatusResponse,
+  type LoginSuccessResponse,
+} from "../shared/auth.ts";
+import { hmacClientIp, verifyPassphrase } from "./auth/crypto.ts";
+import { isLocalHttpRequest } from "./auth/encoding.ts";
+import { claimRateLimitSlot, releaseRateLimitOnSuccess } from "./auth/rateLimit.ts";
+import { clearOwnerSession, issueOwnerSession, verifyOwnerSession } from "./auth/session.ts";
+import { getConfiguredAuthSecrets, type AppBindings } from "./env.ts";
+import { csrfGuard } from "./middleware/csrf.ts";
 
-    if (request.method === "GET" && url.pathname === "/api/health") {
-      return Response.json({ ok: true });
+function extractClientIp(request: Request): string | null {
+  const cfIp = request.headers.get("CF-Connecting-IP")?.trim();
+  if (cfIp) {
+    return cfIp;
+  }
+  if (isLocalHttpRequest(request.url)) {
+    return "127.0.0.1";
+  }
+  return null;
+}
+
+function rateLimitedResponse(
+  c: Context<{ Bindings: AppBindings }>,
+  retryAfterSeconds: number,
+): Response {
+  c.header("Retry-After", String(retryAfterSeconds));
+  return c.json(
+    {
+      error: "Too many failed attempts. Try again later.",
+      retryAfterSeconds,
+    },
+    429,
+  );
+}
+
+/**
+ * Builds the Kcal Ledger Hono Worker application.
+ */
+export function createApp(): Hono<{ Bindings: AppBindings }> {
+  const app = new Hono<{ Bindings: AppBindings }>();
+
+  app.use("/api/*", secureHeaders());
+  app.use("/api/auth/*", async (c, next) => {
+    await next();
+    c.header("Cache-Control", "no-store");
+  });
+  app.use("/api/*", csrfGuard);
+
+  app.get("/api/health", async (c) => {
+    try {
+      const result = await c.env.DB.prepare("SELECT 1 AS ok").first<{ ok: number }>();
+      if (!result || result.ok !== 1) {
+        return c.json({ ok: false, db: "error" }, 503);
+      }
+      return c.json({ ok: true, db: "ok" });
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: "health_check_failed",
+          message: error instanceof Error ? error.message : "Unknown database error",
+        }),
+      );
+      return c.json({ ok: false, db: "error" }, 503);
+    }
+  });
+
+  app.get("/api/auth/me", async (c) => {
+    const secrets = getConfiguredAuthSecrets(c.env);
+    if (!secrets) {
+      const unconfigured: AuthStatusResponse = {
+        authenticated: false,
+        mode: null,
+        configured: false,
+      };
+      return c.json(unconfigured);
     }
 
-    return Response.json({ error: "Not found" }, { status: 404 });
+    const authenticated = await verifyOwnerSession(c, secrets.sessionSecret);
+    const status: AuthStatusResponse = {
+      authenticated,
+      mode: authenticated ? "owner" : null,
+      configured: true,
+    };
+    return c.json(status);
+  });
+
+  app.post("/api/auth/login", async (c) => {
+    const secrets = getConfiguredAuthSecrets(c.env);
+    if (!secrets) {
+      return c.json({ error: "Server authentication is not configured" }, 503);
+    }
+
+    const clientIp = extractClientIp(c.req.raw);
+    if (!clientIp) {
+      return c.json({ error: "Forbidden" }, 403);
+    }
+
+    let body: unknown;
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json({ error: "Invalid JSON payload" }, 400);
+    }
+
+    const parsed = LoginRequestSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: "Passphrase is required" }, 400);
+    }
+
+    const ipHash = await hmacClientIp(clientIp, secrets.sessionSecret);
+    const claim = await claimRateLimitSlot(c.env.DB, ipHash);
+    if (!claim.allowed) {
+      return rateLimitedResponse(c, claim.retryAfterSeconds);
+    }
+
+    const isValid = await verifyPassphrase(parsed.data.passphrase, secrets.passphraseHash);
+    if (!isValid) {
+      if (claim.trippedLockout) {
+        return rateLimitedResponse(c, claim.retryAfterSeconds);
+      }
+      return c.json({ error: "Invalid passphrase" }, 401);
+    }
+
+    await releaseRateLimitOnSuccess(c.env.DB, ipHash);
+    await issueOwnerSession(c, secrets.sessionSecret);
+
+    const response: LoginSuccessResponse = {
+      authenticated: true,
+      mode: "owner",
+    };
+    return c.json(response);
+  });
+
+  app.post("/api/auth/logout", (c) => {
+    clearOwnerSession(c);
+    return c.json({ ok: true });
+  });
+
+  app.all("/api/*", (c) => c.json({ error: "Not found" }, 404));
+
+  app.onError((error, c) => {
+    console.error(
+      JSON.stringify({
+        event: "worker_unhandled_error",
+        path: new URL(c.req.url).pathname,
+        message: error instanceof Error ? error.message : "Unknown error",
+      }),
+    );
+    return c.json({ error: "Internal server error" }, 500);
+  });
+
+  return app;
+}
+
+const app = createApp();
+
+export default {
+  fetch(request: Request, env: AppBindings, ctx: ExecutionContext): Promise<Response> | Response {
+    return app.fetch(request, env, ctx);
   },
-};
+} satisfies ExportedHandler<AppBindings>;

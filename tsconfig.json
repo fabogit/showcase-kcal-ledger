@@ -9,6 +9,9 @@
     },
     {
       "path": "./tsconfig.node.json"
+    },
+    {
+      "path": "./tsconfig.worker-test.json"
     }
   ]
 }
