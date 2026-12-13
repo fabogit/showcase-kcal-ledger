@@ -13,11 +13,15 @@
     "fmt:check": "vp fmt --check",
     "test": "vp test run",
     "typecheck": "tsc -b --noEmit",
-    "cf:types": "wrangler types"
+    "cf:types": "wrangler types",
+    "db:migrate:local": "wrangler d1 migrations apply kcal-ledger-db --local",
+    "hash-passphrase": "node scripts/hash-passphrase.mjs"
   },
   "dependencies": {
+    "hono": "^5.0.2",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "^1.70.2",

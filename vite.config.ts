@@ -43,12 +43,12 @@ export default defineConfig({
   },
   test: {
     environment: "jsdom",
-    include: ["src/**/*.test.{ts,tsx}", "worker/**/*.test.ts"],
+    include: ["src/**/*.test.{ts,tsx}", "worker/**/*.test.ts", "shared/**/*.test.ts"],
     setupFiles: ["./src/test/setup.ts"],
     coverage: {
       provider: "v8",
-      include: ["src/**/*.{ts,tsx}", "worker/**/*.ts"],
-      exclude: ["**/*.test.{ts,tsx}", "src/test/**", "**/*.d.ts"],
+      include: ["src/**/*.{ts,tsx}", "worker/**/*.ts", "shared/**/*.ts"],
+      exclude: ["**/*.test.{ts,tsx}", "src/test/**", "worker/test/**", "**/*.d.ts"],
       reporter: ["text", "html"],
     },
   },
