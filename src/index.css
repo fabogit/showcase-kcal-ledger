@@ -87,6 +87,10 @@ input {
   box-shadow: var(--md-sys-elevation-1);
 }
 
+html.dark .m3-card {
+  background-color: var(--md-sys-color-surface-container-low);
+}
+
 .m3-banner-warning {
   background-color: var(--md-sys-color-warning-container);
   color: var(--md-sys-color-on-warning-container);
@@ -132,6 +136,7 @@ input {
   background-color: transparent;
   color: var(--md-sys-color-primary);
   border: 1px solid var(--md-sys-color-outline);
+  min-height: 44px;
   padding: 0.4375rem 0.875rem;
 }
 
@@ -203,6 +208,7 @@ input {
   display: flex;
   align-items: center;
   justify-content: center;
+  min-height: 44px;
   padding: 0.625rem 0.5rem;
   border-radius: var(--md-sys-shape-corner-medium);
   font-size: 0.875rem;

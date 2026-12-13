@@ -11,7 +11,8 @@ export interface LoginViewProps {
 function formatLoginError(error: unknown): string {
   if (error instanceof AuthApiError) {
     if (error.status === 429 && error.retryAfterSeconds) {
-      return `Too many failed attempts. Wait ${error.retryAfterSeconds} seconds before trying again.`;
+      const unit = error.retryAfterSeconds === 1 ? "second" : "seconds";
+      return `Too many failed attempts. Wait ${error.retryAfterSeconds} ${unit} before trying again.`;
     }
     return error.message;
   }
@@ -105,6 +106,8 @@ export function LoginView({
                 value={passphrase}
                 onChange={(event) => setPassphrase(event.target.value)}
                 disabled={formDisabled}
+                aria-invalid={Boolean(errorMessage) || undefined}
+                aria-describedby={errorMessage ? "owner-passphrase-error" : undefined}
                 placeholder="Enter your passphrase"
               />
               <button
@@ -121,7 +124,7 @@ export function LoginView({
           </div>
 
           {errorMessage ? (
-            <div className="m3-banner-error" role="alert">
+            <div id="owner-passphrase-error" className="m3-banner-error" role="alert">
               {errorMessage}
             </div>
           ) : null}

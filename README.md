@@ -33,4 +33,24 @@ pnpm typecheck  # TypeScript project-reference check
 pnpm build      # Production build
 ```
 
-> D1 migrations, local `.dev.vars` setup, and passphrase secret rotation instructions will be added alongside [Issue #2 (M1)](https://github.com/fabogit/showcase-kcal-ledger/issues/2).
+### Local D1 & Owner Auth Setup
+
+1. Apply the initial local D1 migration:
+
+   ```bash
+   pnpm run db:migrate:local
+   ```
+
+2. Generate `OWNER_PASSPHRASE_HASH` and `SESSION_SECRET` (16–1024 character Passphrase via masked prompt or piped stdin, never shell arguments) and copy them into a local `.dev.vars` file (`.dev.vars` is gitignored — never commit it):
+
+   ```bash
+   cp .dev.vars.example .dev.vars
+   pnpm run hash-passphrase
+   ```
+
+3. **Production secret rotation:** Rotate both secrets together in Cloudflare Workers so all previously issued `kcal_ledger_session` cookies are invalidated immediately:
+
+   ```bash
+   wrangler secret put OWNER_PASSPHRASE_HASH
+   wrangler secret put SESSION_SECRET
+   ```

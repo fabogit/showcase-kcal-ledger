@@ -123,6 +123,54 @@ describe("atomic D1 rate limiter seam", () => {
     expect(ip5Row?.failed_attempts ?? 0).toBe(0);
   });
 
+  it("does not mutate __global__ at 19/20 and returns exact remaining Retry-After when IP is locked with 10s left", async () => {
+    const now = 1_700_000_000;
+    const ipHash = "locked-ip-10s";
+
+    await handle.db
+      .prepare(
+        "INSERT INTO auth_rate_limits (ip_hash, failed_attempts, first_failed_at, locked_until) VALUES (?, ?, ?, ?), (?, ?, ?, ?)",
+      )
+      .bind(ipHash, IP_MAX_ATTEMPTS, now - 890, now + 10, GLOBAL_BUCKET_KEY, 19, now - 100, null)
+      .run();
+
+    const claim = await claimRateLimitSlot(handle.db, ipHash, now);
+    expect(claim).toEqual({
+      allowed: false,
+      trippedLockout: false,
+      retryAfterSeconds: 10,
+    });
+
+    const globalRow = handle.rawDb
+      .prepare("SELECT failed_attempts, locked_until FROM auth_rate_limits WHERE ip_hash = ?")
+      .get(GLOBAL_BUCKET_KEY) as { failed_attempts: number; locked_until: number | null };
+    expect(globalRow).toEqual({ failed_attempts: 19, locked_until: null });
+  });
+
+  it("does not mutate IP at 4/5 and returns exact remaining Retry-After when __global__ is locked with 10s left", async () => {
+    const now = 1_700_000_000;
+    const ipHash = "ip-4-of-5";
+
+    await handle.db
+      .prepare(
+        "INSERT INTO auth_rate_limits (ip_hash, failed_attempts, first_failed_at, locked_until) VALUES (?, ?, ?, ?), (?, ?, ?, ?)",
+      )
+      .bind(ipHash, 4, now - 100, null, GLOBAL_BUCKET_KEY, GLOBAL_MAX_ATTEMPTS, now - 890, now + 10)
+      .run();
+
+    const claim = await claimRateLimitSlot(handle.db, ipHash, now);
+    expect(claim).toEqual({
+      allowed: false,
+      trippedLockout: false,
+      retryAfterSeconds: 10,
+    });
+
+    const ipRow = handle.rawDb
+      .prepare("SELECT failed_attempts, locked_until FROM auth_rate_limits WHERE ip_hash = ?")
+      .get(ipHash) as { failed_attempts: number; locked_until: number | null };
+    expect(ipRow).toEqual({ failed_attempts: 4, locked_until: null });
+  });
+
   it("releases IP bucket and decrements __global__ cleanly on valid login, keeping global lockout active if count stays >= 20", async () => {
     const now = 1_700_000_000;
 

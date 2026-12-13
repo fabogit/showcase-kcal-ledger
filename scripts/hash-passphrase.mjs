@@ -1,11 +1,11 @@
 import { randomBytes, webcrypto } from "node:crypto";
-import { createInterface } from "node:readline/promises";
 
 // Cloudflare Workers Web Crypto limits PBKDF2 to 100,000 iterations.
 const PBKDF2_ITERATIONS = 100_000;
 const SALT_BYTES = 16;
 const KEY_BYTES = 32;
 const MIN_PASSPHRASE_LENGTH = 16;
+const MAX_PASSPHRASE_LENGTH = 1024;
 
 function toBase64(bytes) {
   return Buffer.from(bytes).toString("base64");
@@ -44,30 +44,85 @@ async function readPipedStdin() {
     .replace(/\r?\n$/, "");
 }
 
-async function readPassphrase() {
-  if (typeof process.argv[2] === "string") {
-    return process.argv[2];
-  }
-  if (!process.stdin.isTTY) {
-    return readPipedStdin();
-  }
-  const rl = createInterface({ input: process.stdin, output: process.stderr });
-  try {
-    return await rl.question(
-      `Enter Owner Passphrase (minimum ${MIN_PASSPHRASE_LENGTH} characters): `,
+function readMaskedTtyPassphrase() {
+  return new Promise((resolve, reject) => {
+    process.stderr.write(
+      `Enter Owner Passphrase (${MIN_PASSPHRASE_LENGTH}-${MAX_PASSPHRASE_LENGTH} characters, input hidden): `,
     );
-  } finally {
-    rl.close();
+    const stdin = process.stdin;
+    const wasRaw = Boolean(stdin.isRaw);
+    let buffer = "";
+
+    const cleanup = () => {
+      stdin.off("data", onData);
+      if (typeof stdin.setRawMode === "function") {
+        stdin.setRawMode(wasRaw);
+      }
+      stdin.pause();
+    };
+
+    const onData = (chunk) => {
+      const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+      for (const ch of text) {
+        if (ch === "\u0003") {
+          cleanup();
+          process.stderr.write("\n");
+          reject(new Error("Passphrase entry cancelled."));
+          return;
+        }
+        if (ch === "\r" || ch === "\n") {
+          cleanup();
+          process.stderr.write("\n");
+          resolve(buffer);
+          return;
+        }
+        if (ch === "\u007f" || ch === "\b") {
+          buffer = buffer.slice(0, -1);
+          continue;
+        }
+        if (ch >= " ") {
+          buffer += ch;
+        }
+      }
+    };
+
+    if (typeof stdin.setRawMode === "function") {
+      stdin.setRawMode(true);
+    }
+    stdin.resume();
+    stdin.on("data", onData);
+  });
+}
+
+async function readInput() {
+  if (process.stdin.isTTY) {
+    return readMaskedTtyPassphrase();
   }
+  return readPipedStdin();
 }
 
 async function main() {
-  const passphrase = await readPassphrase();
+  if (process.argv.length > 2) {
+    console.error(
+      "Error: passphrases cannot be passed as positional arguments. Use the interactive masked prompt or pipe via stdin.",
+    );
+    process.exitCode = 1;
+    return;
+  }
+
+  let rawInput;
+  try {
+    rawInput = await readInput();
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : "Failed to read passphrase.");
+    process.exitCode = 1;
+    return;
+  }
 
   if (
-    !passphrase ||
-    passphrase.length < MIN_PASSPHRASE_LENGTH ||
-    passphrase.trim().length < MIN_PASSPHRASE_LENGTH
+    !rawInput ||
+    rawInput.length < MIN_PASSPHRASE_LENGTH ||
+    rawInput.trim().length < MIN_PASSPHRASE_LENGTH
   ) {
     console.error(
       `Error: Owner Passphrase must be at least ${MIN_PASSPHRASE_LENGTH} non-whitespace characters.`,
@@ -76,7 +131,13 @@ async function main() {
     return;
   }
 
-  const hash = await hashPassphrase(passphrase);
+  if (rawInput.length > MAX_PASSPHRASE_LENGTH) {
+    console.error(`Error: Owner Passphrase must be at most ${MAX_PASSPHRASE_LENGTH} characters.`);
+    process.exitCode = 1;
+    return;
+  }
+
+  const hash = await hashPassphrase(rawInput);
   const sessionSecret = randomBytes(32).toString("hex");
 
   process.stdout.write(`OWNER_PASSPHRASE_HASH=${hash}\n`);

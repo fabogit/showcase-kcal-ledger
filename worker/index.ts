@@ -1,4 +1,5 @@
 import { Hono, type Context } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import { secureHeaders } from "hono/secure-headers";
 import {
   LoginRequestSchema,
@@ -36,6 +37,13 @@ function rateLimitedResponse(
     429,
   );
 }
+
+const MAX_AUTH_BODY_BYTES = 4 * 1024;
+
+const authBodyLimit = bodyLimit({
+  maxSize: MAX_AUTH_BODY_BYTES,
+  onError: (c) => c.json({ error: "Request body too large" }, 413),
+});
 
 /**
  * Builds the Kcal Ledger Hono Worker application.
@@ -88,7 +96,7 @@ export function createApp(): Hono<{ Bindings: AppBindings }> {
     return c.json(status);
   });
 
-  app.post("/api/auth/login", async (c) => {
+  app.post("/api/auth/login", authBodyLimit, async (c) => {
     const secrets = getConfiguredAuthSecrets(c.env);
     if (!secrets) {
       return c.json({ error: "Server authentication is not configured" }, 503);
@@ -108,7 +116,10 @@ export function createApp(): Hono<{ Bindings: AppBindings }> {
 
     const parsed = LoginRequestSchema.safeParse(body);
     if (!parsed.success) {
-      return c.json({ error: "Passphrase is required" }, 400);
+      return c.json(
+        { error: parsed.error.issues[0]?.message ?? "Invalid passphrase payload" },
+        400,
+      );
     }
 
     const ipHash = await hmacClientIp(clientIp, secrets.sessionSecret);
@@ -135,7 +146,7 @@ export function createApp(): Hono<{ Bindings: AppBindings }> {
     return c.json(response);
   });
 
-  app.post("/api/auth/logout", (c) => {
+  app.post("/api/auth/logout", authBodyLimit, (c) => {
     clearOwnerSession(c);
     return c.json({ ok: true });
   });

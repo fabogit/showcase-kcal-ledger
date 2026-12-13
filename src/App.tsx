@@ -102,19 +102,19 @@ export function App() {
     }
   }, [loggingOut]);
 
+  useEffect(() => {
+    applyTheme(theme);
+  }, [theme]);
+
   const handleToggleTheme = useCallback(() => {
-    setTheme((prev) => {
-      const next = prev === "dark" ? "light" : "dark";
-      applyTheme(next);
-      return next;
-    });
+    setTheme((prev) => (prev === "dark" ? "light" : "dark"));
   }, []);
 
   if (sessionState === "loading") {
     return (
       <main className="login-shell">
         <section className="m3-card login-card" aria-busy="true">
-          <p className="muted-text">Checking Owner session...</p>
+          <output className="muted-text">Checking Owner session...</output>
         </section>
       </main>
     );

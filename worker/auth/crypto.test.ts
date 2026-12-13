@@ -72,14 +72,25 @@ describe("auth crypto seam", () => {
 });
 
 describe("hash-passphrase CLI seam", () => {
-  it("rejects passphrases shorter than 16 characters including padded whitespace", () => {
-    for (const shortPassphrase of ["too-short-15chr", "   short-pad   "]) {
-      const result = spawnSync(process.execPath, [SCRIPT_PATH, shortPassphrase], {
+  it("rejects positional CLI passphrase arguments to avoid shell-history exposure", () => {
+    const result = spawnSync(process.execPath, [SCRIPT_PATH, VALID_PASSPHRASE], {
+      encoding: "utf8",
+    });
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).not.toContain(VALID_PASSPHRASE);
+    expect(result.stderr).toMatch(/argument|stdin|prompt/i);
+  });
+
+  it("rejects passphrases shorter than 16 characters or longer than 1024 characters via stdin", () => {
+    for (const invalidPassphrase of ["too-short-15chr", "   short-pad   ", "a".repeat(1025)]) {
+      const result = spawnSync(process.execPath, [SCRIPT_PATH], {
+        input: `${invalidPassphrase}\n`,
         encoding: "utf8",
       });
       expect(result.status).toBe(1);
-      expect(result.stderr).toContain("16");
       expect(result.stdout).toBe("");
+      expect(result.stderr).toMatch(/16|1024/);
     }
   });
 

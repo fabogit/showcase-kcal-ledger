@@ -171,21 +171,27 @@ describe("Worker HTTP boundary seam", () => {
     expect(SESSION_TTL_SECONDS).toBe(14 * 24 * 60 * 60);
     expect(httpsCookie).toContain("Secure");
 
-    const localLogin = await app.fetch(
-      new Request("http://localhost:5173/api/auth/login", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Origin: "http://localhost:5173",
-        },
-        body: JSON.stringify({ passphrase: OWNER_PASSPHRASE }),
-      }),
-      createEnv(),
-    );
-    expect(localLogin.status).toBe(200);
-    const localCookie = localLogin.headers.get("Set-Cookie") ?? "";
-    expect(localCookie).toContain(`${SESSION_COOKIE_NAME}=`);
-    expect(localCookie).not.toContain("Secure");
+    for (const localOrigin of [
+      "http://localhost:5173",
+      "http://127.0.0.1:5173",
+      "http://[::1]:5173",
+    ]) {
+      const localLogin = await app.fetch(
+        new Request(`${localOrigin}/api/auth/login`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Origin: localOrigin,
+          },
+          body: JSON.stringify({ passphrase: OWNER_PASSPHRASE }),
+        }),
+        createEnv(),
+      );
+      expect(localLogin.status).toBe(200);
+      const localCookie = localLogin.headers.get("Set-Cookie") ?? "";
+      expect(localCookie).toContain(`${SESSION_COOKIE_NAME}=`);
+      expect(localCookie).not.toContain("Secure");
+    }
   });
 
   it("verifies domain-separated HMAC cookies, clock skew tolerance, expiry, and secret rotation", async () => {
@@ -315,6 +321,58 @@ describe("Worker HTTP boundary seam", () => {
     expect(twentyFirst.status).toBe(429);
   });
 
+  it("allows a valid login on the 20th global boundary attempt and releases __global__ back to 19 unlocked", async () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    await dbHandle.db
+      .prepare(
+        "INSERT OR REPLACE INTO auth_rate_limits (ip_hash, failed_attempts, first_failed_at, locked_until) VALUES (?, 19, ?, NULL)",
+      )
+      .bind(GLOBAL_BUCKET_KEY, nowSec)
+      .run();
+
+    const validBoundaryRes = await app.fetch(
+      makeLoginRequest(OWNER_PASSPHRASE, {
+        headers: { "CF-Connecting-IP": "198.51.100.222" },
+      }),
+      createEnv(),
+    );
+    expect(validBoundaryRes.status).toBe(200);
+
+    const globalRow = handleRow(dbHandle, GLOBAL_BUCKET_KEY);
+    expect(globalRow).toEqual({ failed_attempts: 19, locked_until: null });
+  });
+
+  it("rejects oversized mutating /api/auth/* payloads with 413 before JSON parsing or rate-limit writes", async () => {
+    const oversizedLogin = await app.fetch(
+      makeLoginRequest("", {
+        body: JSON.stringify({ passphrase: "a".repeat(5000) }),
+      }),
+      createEnv(),
+    );
+    expect(oversizedLogin.status).toBe(413);
+    expect(oversizedLogin.headers.get("Cache-Control")).toBe("no-store");
+    await expect(oversizedLogin.json()).resolves.toEqual({ error: "Request body too large" });
+
+    const rateLimitCount = dbHandle.rawDb
+      .prepare("SELECT COUNT(*) AS count FROM auth_rate_limits")
+      .get() as { count: number };
+    expect(rateLimitCount.count).toBe(0);
+
+    const oversizedLogout = await app.fetch(
+      new Request("https://kcal-ledger.example.workers.dev/api/auth/logout", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://kcal-ledger.example.workers.dev",
+        },
+        body: JSON.stringify({ pad: "b".repeat(5000) }),
+      }),
+      createEnv(),
+    );
+    expect(oversizedLogout.status).toBe(413);
+    expect(oversizedLogout.headers.get("Cache-Control")).toBe("no-store");
+  });
+
   it("fails closed with 403 when CF-Connecting-IP is missing on non-local requests even with spoofed X-Forwarded-Host", async () => {
     const res = await app.fetch(
       new Request("https://kcal-ledger.example.workers.dev/api/auth/login", {
@@ -434,9 +492,16 @@ describe("Worker HTTP boundary seam", () => {
     expect(clearedCookie).toContain("Max-Age=0");
   });
 
-  it("returns 400 for invalid login payload and 404 on unknown /api/* routes", async () => {
+  it("returns 400 with descriptive validation errors for invalid login payloads and 404 on unknown /api/* routes", async () => {
     const emptyPassphrase = await app.fetch(makeLoginRequest(""), createEnv());
     expect(emptyPassphrase.status).toBe(400);
+    await expect(emptyPassphrase.json()).resolves.toEqual({ error: "Passphrase is required." });
+
+    const oversizedPassphrase = await app.fetch(makeLoginRequest("a".repeat(1025)), createEnv());
+    expect(oversizedPassphrase.status).toBe(400);
+    await expect(oversizedPassphrase.json()).resolves.toEqual({
+      error: "Passphrase is too long.",
+    });
 
     const invalidJson = await app.fetch(makeLoginRequest("", { body: "{not-json" }), createEnv());
     expect(invalidJson.status).toBe(400);
@@ -449,3 +514,12 @@ describe("Worker HTTP boundary seam", () => {
     await expect(unknownApi.json()).resolves.toEqual({ error: "Not found" });
   });
 });
+
+function handleRow(
+  dbHandle: TestD1DatabaseHandle,
+  ipHash: string,
+): { failed_attempts: number; locked_until: number | null } | undefined {
+  return dbHandle.rawDb
+    .prepare("SELECT failed_attempts, locked_until FROM auth_rate_limits WHERE ip_hash = ?")
+    .get(ipHash) as { failed_attempts: number; locked_until: number | null } | undefined;
+}

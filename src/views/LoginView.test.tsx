@@ -50,6 +50,9 @@ describe("LoginView seam", () => {
       .mockRejectedValueOnce(new AuthApiError("Invalid passphrase", 401))
       .mockRejectedValueOnce(
         new AuthApiError("Too many failed attempts. Try again later.", 429, 125),
+      )
+      .mockRejectedValueOnce(
+        new AuthApiError("Too many failed attempts. Try again later.", 429, 1),
       );
 
     render(<LoginView configured={true} onLogin={onLogin} />);
@@ -57,13 +60,22 @@ describe("LoginView seam", () => {
     const input = screen.getByLabelText("Owner passphrase");
     const submit = screen.getByRole("button", { name: "Unlock ledger" });
 
+    expect(input).not.toHaveAttribute("aria-invalid");
+    expect(input).not.toHaveAttribute("aria-describedby");
+
     await user.type(input, "wrong-passphrase-16chars");
     await user.click(submit);
 
-    expect(screen.getByRole("alert")).toHaveTextContent("Invalid passphrase");
+    const invalidAlert = screen.getByRole("alert");
+    expect(invalidAlert).toHaveAttribute("id", "owner-passphrase-error");
+    expect(invalidAlert).toHaveTextContent("Invalid passphrase");
+    expect(input).toHaveAttribute("aria-invalid", "true");
+    expect(input).toHaveAttribute("aria-describedby", "owner-passphrase-error");
 
     await user.click(submit);
-    const rateLimitAlert = screen.getByRole("alert");
-    expect(rateLimitAlert).toHaveTextContent(/125 seconds/i);
+    expect(screen.getByRole("alert")).toHaveTextContent(/125 seconds/i);
+
+    await user.click(submit);
+    expect(screen.getByRole("alert")).toHaveTextContent(/\b1 second\b/i);
   });
 });
