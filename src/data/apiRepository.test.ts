@@ -152,4 +152,145 @@ describe("ApiError and ApiRepository seam", () => {
     await expect(repository.getSettings()).rejects.toBeInstanceOf(ApiError);
     await expect(repository.getSettings()).rejects.toBeInstanceOf(ApiError);
   });
+
+  it("loads daily diary snapshots (omitted or explicit date) and rejects malformed responses", async () => {
+    const snapshot = {
+      date: "2026-06-15",
+      meals: [],
+      hydration: [],
+      settings: {
+        dailyKcalTarget: 2000,
+        dailyProteinTargetG: 150,
+        dailyCarbsTargetG: 220,
+        dailyFatTargetG: 70,
+        dailyWaterTargetMl: 2000,
+        timezone: "UTC",
+        defaultEstimationMode: "hybrid",
+        updatedAt: null,
+      },
+      summary: {
+        entryDate: "2026-06-15",
+        totalKcal: 0,
+        totalProteinG: 0,
+        totalCarbsG: 0,
+        totalFatG: 0,
+        totalWaterMl: 0,
+        kcalTarget: 2000,
+        proteinTargetG: 150,
+        carbsTargetG: 220,
+        fatTargetG: 70,
+        waterTargetMl: 2000,
+      },
+    };
+
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(jsonResponse(snapshot, 200))
+      .mockResolvedValueOnce(jsonResponse(snapshot, 200))
+      .mockResolvedValueOnce(jsonResponse({ date: "bad-date" }, 200))
+      .mockResolvedValueOnce(
+        new Response("not-json", { status: 200, headers: { "Content-Type": "text/plain" } }),
+      );
+
+    const repository = new ApiRepository();
+    await expect(repository.getDailySnapshot()).resolves.toEqual(snapshot);
+    expect(fetchSpy).toHaveBeenNthCalledWith(1, "/api/diary", {
+      method: "GET",
+      credentials: "same-origin",
+    });
+
+    await expect(repository.getDailySnapshot("2026-06-15")).resolves.toEqual(snapshot);
+    expect(fetchSpy).toHaveBeenNthCalledWith(2, "/api/diary?date=2026-06-15", {
+      method: "GET",
+      credentials: "same-origin",
+    });
+
+    await expect(repository.getDailySnapshot("2026-06-15")).rejects.toBeInstanceOf(ApiError);
+    await expect(repository.getDailySnapshot("2026-06-15")).rejects.toBeInstanceOf(ApiError);
+  });
+
+  it("creates (201/200), updates (PATCH), and deletes (bodiless JSON header) meals with strict validation", async () => {
+    const mealInput = {
+      clientRequestId: "11111111-1111-4111-8111-111111111111",
+      entryDate: "2026-06-15",
+      mealSlot: "lunch" as const,
+      name: "Chicken salad",
+      kcal: 450,
+      proteinG: 42,
+      carbsG: 18,
+      fatG: 22,
+      source: "user" as const,
+    };
+
+    const persisted = {
+      ...mealInput,
+      id: "meal/with-slash",
+      loggedAt: "2026-06-15T12:15:00.000Z",
+      assumption: null,
+      rawInput: null,
+      createdAt: "2026-06-15T12:15:00.000Z",
+      updatedAt: "2026-06-15T12:15:00.000Z",
+    };
+
+    const updated = {
+      ...persisted,
+      kcal: 480,
+      updatedAt: "2026-06-15T12:20:00.000Z",
+    };
+
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(jsonResponse(persisted, 201))
+      .mockResolvedValueOnce(jsonResponse(persisted, 200))
+      .mockResolvedValueOnce(
+        jsonResponse(
+          { error: "Meal name is required.", fieldErrors: { name: "Meal name is required." } },
+          400,
+        ),
+      )
+      .mockResolvedValueOnce(jsonResponse(updated, 200))
+      .mockResolvedValueOnce(jsonResponse({ ok: true, id: persisted.id }, 200))
+      .mockResolvedValueOnce(jsonResponse({ error: "Meal entry not found" }, 404));
+
+    const repository = new ApiRepository();
+
+    await expect(repository.createMeal(mealInput)).resolves.toEqual(persisted);
+    expect(fetchSpy).toHaveBeenNthCalledWith(1, "/api/meals", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(mealInput),
+    });
+
+    // Idempotent retry returning 200 OK is accepted transparently.
+    await expect(repository.createMeal(mealInput)).resolves.toEqual(persisted);
+
+    await expect(repository.createMeal(mealInput)).rejects.toMatchObject({
+      name: "ApiError",
+      status: 400,
+      fieldErrors: { name: "Meal name is required." },
+    });
+
+    await expect(repository.updateMeal(persisted.id, { kcal: 480 })).resolves.toEqual(updated);
+    expect(fetchSpy).toHaveBeenNthCalledWith(4, `/api/meals/${encodeURIComponent(persisted.id)}`, {
+      method: "PATCH",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kcal: 480 }),
+    });
+
+    await expect(repository.deleteMeal(persisted.id)).resolves.toBeUndefined();
+    const deleteInit = fetchSpy.mock.calls[4]?.[1];
+    expect(fetchSpy).toHaveBeenNthCalledWith(5, `/api/meals/${encodeURIComponent(persisted.id)}`, {
+      method: "DELETE",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+    });
+    expect(deleteInit?.body).toBeUndefined();
+
+    await expect(repository.deleteMeal("missing")).rejects.toMatchObject({
+      name: "ApiError",
+      status: 404,
+    });
+  });
 });

@@ -1,17 +1,33 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { readdirSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 
-const MIGRATION_PATH = resolve(process.cwd(), "migrations/0001_init.sql");
+const MIGRATIONS_DIR = resolve(process.cwd(), "migrations");
 
-function createMeta(changes = 0, lastRowId = 0): D1Meta & Record<string, unknown> {
+function loadMigrationFiles(): string[] {
+  const files = readdirSync(MIGRATIONS_DIR)
+    .filter((entry) => entry.endsWith(".sql"))
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+
+  if (files.length === 0) {
+    throw new Error(`No SQL migration files found in ${MIGRATIONS_DIR}`);
+  }
+  return files;
+}
+
+function createMeta(
+  changes = 0,
+  lastRowId = 0,
+  rowsRead = 0,
+  rowsWritten = changes,
+): D1Meta & Record<string, unknown> {
   return {
     duration: 0,
     size_after: 0,
-    rows_read: 0,
-    rows_written: changes,
+    rows_read: rowsRead,
+    rows_written: rowsWritten,
     last_row_id: lastRowId,
-    changed_db: changes > 0,
+    changed_db: rowsWritten > 0 || changes > 0,
     changes,
   };
 }
@@ -95,17 +111,28 @@ class SqliteD1PreparedStatement implements D1PreparedStatement {
   executeSync<T = Record<string, unknown>>(): D1Result<T> {
     const stmt = this.#db.prepare(this.#query);
     if (stmt.columns().length > 0) {
+      const before = this.#db.prepare("SELECT total_changes() AS tc").get() as
+        | { tc: number | bigint }
+        | undefined;
+      const totalBefore = Number(before?.tc ?? 0);
       const rows = stmt.all(...this.#params) as Record<string, unknown>[];
+      const after = this.#db
+        .prepare("SELECT total_changes() AS tc, changes() AS c, last_insert_rowid() AS l")
+        .get() as { tc: number | bigint; c: number | bigint; l: number | bigint } | undefined;
+      const totalDelta = Number(after?.tc ?? 0) - totalBefore;
+      const changes = totalDelta > 0 ? Number(after?.c ?? 0) : 0;
+      const lastRowId = totalDelta > 0 ? Number(after?.l ?? 0) : 0;
       return {
         success: true,
-        meta: createMeta(0, 0),
+        meta: createMeta(changes, lastRowId, rows.length, totalDelta),
         results: normalizeRows<T>(rows),
       };
     }
     const result = stmt.run(...this.#params);
+    const changes = Number(result.changes);
     return {
       success: true,
-      meta: createMeta(Number(result.changes), Number(result.lastInsertRowid)),
+      meta: createMeta(changes, Number(result.lastInsertRowid), 0, changes),
       results: [],
     };
   }
@@ -181,12 +208,17 @@ export interface TestD1DatabaseHandle {
 }
 
 /**
- * Creates an in-memory SQLite-backed D1Database initialized with migrations/0001_init.sql.
+ * Creates an in-memory SQLite-backed D1Database initialized with PRAGMA foreign_keys = ON
+ * and all migrations/*.sql files applied in deterministic ASCII lexicographical order.
  */
 export function createTestD1Database(): TestD1DatabaseHandle {
   const rawDb = new DatabaseSync(":memory:");
-  const schemaSql = readFileSync(MIGRATION_PATH, "utf8");
-  rawDb.exec(schemaSql);
+  rawDb.exec("PRAGMA foreign_keys = ON;");
+  const migrationFiles = loadMigrationFiles();
+  for (const file of migrationFiles) {
+    const schemaSql = readFileSync(join(MIGRATIONS_DIR, file), "utf8");
+    rawDb.exec(schemaSql);
+  }
   return {
     db: new SqliteD1Database(rawDb),
     rawDb,

@@ -55,6 +55,10 @@ function createStubRepository(overrides: Partial<DataRepository> = {}): DataRepo
         ...input,
         updatedAt: "2026-12-20T15:30:00.000Z",
       })),
+    getDailySnapshot: vi.fn<DataRepository["getDailySnapshot"]>(),
+    createMeal: vi.fn<DataRepository["createMeal"]>(),
+    updateMeal: vi.fn<DataRepository["updateMeal"]>(),
+    deleteMeal: vi.fn<DataRepository["deleteMeal"]>(),
     ...overrides,
   };
 }

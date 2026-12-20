@@ -17,6 +17,7 @@ import {
 } from "../../shared/timezone.ts";
 import { ApiError } from "../data/apiError.ts";
 import type { DataRepository } from "../data/repository.ts";
+import { parseStrictInteger, parseStrictNumber } from "./numberParsing.ts";
 
 export interface SettingsViewProps {
   repository: DataRepository;
@@ -57,8 +58,6 @@ const ESTIMATION_MODE_OPTIONS: ReadonlyArray<{
   },
 ];
 
-const STRICT_INTEGER_PATTERN = /^-?\d+$/;
-const STRICT_NUMBER_PATTERN = /^-?(?:\d+\.?\d*|\.\d+)$/;
 const SETTINGS_FIELD_SET: ReadonlySet<string> = new Set<string>(SETTINGS_FIELDS);
 
 interface NumericTargetFieldProps {
@@ -126,40 +125,6 @@ function settingsToFormState(settings: UserSettings): SettingsFormState {
     timezone: settings.timezone,
     defaultEstimationMode: settings.defaultEstimationMode,
   };
-}
-
-function parseStrictInteger(raw: string, label: string): { value?: number; error?: string } {
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    return { error: `${label} is required.` };
-  }
-  if (!STRICT_INTEGER_PATTERN.test(trimmed)) {
-    return { error: `Enter a whole number for ${label.toLowerCase()}.` };
-  }
-  const value = Number(trimmed);
-  if (!Number.isSafeInteger(value)) {
-    return { error: `Enter a valid whole number for ${label.toLowerCase()}.` };
-  }
-  return { value };
-}
-
-function parseStrictNumber(raw: string, label: string): { value?: number; error?: string } {
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    return { error: `${label} is required.` };
-  }
-  if (!STRICT_NUMBER_PATTERN.test(trimmed)) {
-    return {
-      error: `Enter a valid number using a dot for decimals, e.g. 150.5.`,
-    };
-  }
-  const value = Number(trimmed);
-  if (!Number.isFinite(value)) {
-    return {
-      error: `Enter a valid number using a dot for decimals, e.g. 150.5.`,
-    };
-  }
-  return { value };
 }
 
 function formatSavedTimestamp(isoTimestamp: string): string {

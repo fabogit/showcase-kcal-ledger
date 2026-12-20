@@ -1,3 +1,13 @@
+import type { z } from "zod";
+import {
+  DailySnapshotSchema,
+  DeleteMealResponseSchema,
+  MealEntrySchema,
+  type CreateMealRequest,
+  type DailySnapshot,
+  type MealEntry,
+  type UpdateMealRequest,
+} from "../../shared/diary.ts";
 import {
   UserSettingsSchema,
   type UpdateSettingsRequest,
@@ -6,17 +16,21 @@ import {
 import { ApiError, parseErrorResponse } from "./apiError.ts";
 import type { DataRepository } from "./repository.ts";
 
-async function parseValidatedSettings(response: Response): Promise<UserSettings> {
+async function parseValidatedJson<T>(
+  response: Response,
+  schema: z.ZodType<T>,
+  label: string,
+): Promise<T> {
   let payload: unknown;
   try {
     payload = await response.json();
   } catch {
-    throw new ApiError("Server returned an invalid settings response.", response.status);
+    throw new ApiError(`Server returned an invalid ${label} response.`, response.status);
   }
 
-  const parsed = UserSettingsSchema.safeParse(payload);
+  const parsed = schema.safeParse(payload);
   if (!parsed.success) {
-    throw new ApiError("Server returned an invalid settings payload.", response.status);
+    throw new ApiError(`Server returned an invalid ${label} payload.`, response.status);
   }
   return parsed.data;
 }
@@ -35,7 +49,7 @@ export class ApiRepository implements DataRepository {
     if (!response.ok) {
       throw await parseErrorResponse(response);
     }
-    return parseValidatedSettings(response);
+    return parseValidatedJson(response, UserSettingsSchema, "settings");
   }
 
   async updateSettings(input: UpdateSettingsRequest): Promise<UserSettings> {
@@ -48,6 +62,57 @@ export class ApiRepository implements DataRepository {
     if (!response.ok) {
       throw await parseErrorResponse(response);
     }
-    return parseValidatedSettings(response);
+    return parseValidatedJson(response, UserSettingsSchema, "settings");
+  }
+
+  async getDailySnapshot(date?: string): Promise<DailySnapshot> {
+    const query = date !== undefined ? `?date=${encodeURIComponent(date)}` : "";
+    const response = await fetch(`/api/diary${query}`, {
+      method: "GET",
+      credentials: "same-origin",
+    });
+    if (!response.ok) {
+      throw await parseErrorResponse(response);
+    }
+    return parseValidatedJson(response, DailySnapshotSchema, "diary");
+  }
+
+  async createMeal(input: CreateMealRequest): Promise<MealEntry> {
+    const response = await fetch("/api/meals", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    });
+    if (!response.ok) {
+      throw await parseErrorResponse(response);
+    }
+    return parseValidatedJson(response, MealEntrySchema, "meal");
+  }
+
+  async updateMeal(id: string, input: UpdateMealRequest): Promise<MealEntry> {
+    const response = await fetch(`/api/meals/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    });
+    if (!response.ok) {
+      throw await parseErrorResponse(response);
+    }
+    return parseValidatedJson(response, MealEntrySchema, "meal");
+  }
+
+  async deleteMeal(id: string): Promise<void> {
+    // Keep csrfGuard unchanged: send Content-Type: application/json with no request body.
+    const response = await fetch(`/api/meals/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+    });
+    if (!response.ok) {
+      throw await parseErrorResponse(response);
+    }
+    await parseValidatedJson(response, DeleteMealResponseSchema, "delete meal");
   }
 }
