@@ -525,4 +525,93 @@ describe("Worker diary and manual meals HTTP boundary seam", () => {
     expect(JSON.parse(failingText)).toEqual({ error: "Internal server error" });
     expect(failingText).not.toContain("SQLITE_BUSY");
   });
+
+  it("returns 409 Conflict when an idempotent retry conflicts and the row is deleted before follow-up SELECT", async () => {
+    const cookieVal = await loginAndGetCookie();
+
+    const nullFirstStatement: D1PreparedStatement = {
+      bind() {
+        return nullFirstStatement;
+      },
+      async first() {
+        return null;
+      },
+      async run() {
+        return {
+          success: true,
+          meta: {
+            duration: 0,
+            size_after: 0,
+            rows_read: 0,
+            rows_written: 0,
+            last_row_id: 0,
+            changed_db: false,
+            changes: 0,
+          },
+          results: [],
+        };
+      },
+      async all() {
+        return {
+          success: true,
+          meta: {
+            duration: 0,
+            size_after: 0,
+            rows_read: 0,
+            rows_written: 0,
+            last_row_id: 0,
+            changed_db: false,
+            changes: 0,
+          },
+          results: [],
+        };
+      },
+      async raw() {
+        throw new Error("Unexpected raw() call in race stub");
+      },
+    };
+
+    const raceDb: D1Database = {
+      prepare() {
+        return nullFirstStatement;
+      },
+      async batch() {
+        return [];
+      },
+      async exec() {
+        return { count: 0, duration: 0 };
+      },
+      withSession() {
+        return {
+          prepare: () => nullFirstStatement,
+          batch: async () => [],
+          getBookmark: () => null,
+        };
+      },
+      async dump() {
+        return new ArrayBuffer(0);
+      },
+    };
+
+    const res = await app.fetch(
+      authedRequest("/api/meals", cookieVal, {
+        method: "POST",
+        body: JSON.stringify({
+          clientRequestId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+          entryDate: "2026-06-15",
+          name: "Race meal",
+          kcal: 200,
+          proteinG: 10,
+          carbsG: 20,
+          fatG: 8,
+        }),
+      }),
+      createEnv({ DB: raceDb }),
+    );
+    expect(res.status).toBe(409);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    await expect(res.json()).resolves.toEqual({
+      error: "Meal entry was deleted concurrently during retry.",
+    });
+  });
 });

@@ -22,6 +22,8 @@ describe("shared deterministic nutrition helpers", () => {
     expect(roundMacroG(Number.NaN)).toBe(0);
     expect(roundMacroG(Number.POSITIVE_INFINITY)).toBe(0);
     expect(roundMacroG(Number.NEGATIVE_INFINITY)).toBe(0);
+    expect(roundMacroG(1e21)).toBe(1e21);
+    expect(Number.isNaN(roundMacroG(1e21))).toBe(false);
   });
 
   it("computes deterministic DailySummary totals rounding macros once at the aggregate level", () => {
@@ -156,6 +158,7 @@ describe("shared deterministic nutrition helpers", () => {
     expect(shiftIsoDate("2026-03-01", -1)).toBe("2026-02-28");
     expect(shiftIsoDate("2026-12-31", 1)).toBe("2027-01-01");
     expect(shiftIsoDate("2027-01-01", -1)).toBe("2026-12-31");
+    expect(() => shiftIsoDate("2026-02-31", 1)).toThrow(/Invalid ISO date/i);
   });
 
   it("formats local dates in IANA time zones around midnight and falls back safely to UTC", () => {

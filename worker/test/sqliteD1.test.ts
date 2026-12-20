@@ -157,4 +157,22 @@ describe("createTestD1Database multi-migration and RETURNING metadata seam", () 
     expect(batchResults[1]?.meta.changes).toBe(0);
     expect(batchResults[1]?.meta.changed_db).toBe(false);
   });
+
+  it("rolls back the entire batch when a later statement fails a constraint", async () => {
+    await handle.db.exec(
+      "CREATE TABLE test_tx (id TEXT PRIMARY KEY, val INTEGER NOT NULL CHECK (val >= 0));",
+    );
+
+    await expect(
+      handle.db.batch([
+        handle.db.prepare("INSERT INTO test_tx (id, val) VALUES (?, ?)").bind("row-1", 10),
+        handle.db.prepare("INSERT INTO test_tx (id, val) VALUES (?, ?)").bind("row-2", -1),
+      ]),
+    ).rejects.toThrow(/CHECK constraint failed/i);
+
+    const remaining = await handle.db
+      .prepare("SELECT id, val FROM test_tx")
+      .all<{ id: string; val: number }>();
+    expect(remaining.results).toEqual([]);
+  });
 });

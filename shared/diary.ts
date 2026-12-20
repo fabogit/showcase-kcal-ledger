@@ -146,7 +146,7 @@ export const UpdateMealRequestSchema = z
     fatG: macroGramsSchema("Fat").optional(),
     assumption: optionalAssumptionSchema.optional(),
   })
-  .refine((data) => Object.keys(data).length > 0, {
+  .refine((data) => Object.values(data).some((value) => value !== undefined), {
     message: "Provide at least one field to update.",
   });
 export type UpdateMealRequest = z.input<typeof UpdateMealRequestSchema>;
@@ -194,14 +194,21 @@ function normalizeNullableText(value: string | null): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
+function canonicalizeIsoDateTime(value: string): string {
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? value : parsed.toISOString();
+}
+
 /**
- * Normalizes signed zero (-0) and empty optional strings on parsed meal creation payloads.
+ * Normalizes signed zero (-0), empty optional strings, and ISO UTC timestamps
+ * on parsed meal creation payloads.
  */
 export function normalizeCreateMealPayload(
   input: ParsedCreateMealRequest,
 ): ParsedCreateMealRequest {
   return {
     ...input,
+    ...(input.loggedAt !== undefined ? { loggedAt: canonicalizeIsoDateTime(input.loggedAt) } : {}),
     name: input.name.trim(),
     kcal: normalizeZero(input.kcal),
     proteinG: normalizeZero(input.proteinG),
@@ -213,14 +220,17 @@ export function normalizeCreateMealPayload(
 }
 
 /**
- * Normalizes signed zero (-0) and empty optional strings on parsed meal update payloads.
+ * Normalizes signed zero (-0), empty optional strings, and ISO UTC timestamps
+ * on parsed meal update payloads.
  */
 export function normalizeUpdateMealPayload(
   input: ParsedUpdateMealRequest,
 ): ParsedUpdateMealRequest {
   const normalized: ParsedUpdateMealRequest = {};
   if (input.entryDate !== undefined) normalized.entryDate = input.entryDate;
-  if (input.loggedAt !== undefined) normalized.loggedAt = input.loggedAt;
+  if (input.loggedAt !== undefined) {
+    normalized.loggedAt = canonicalizeIsoDateTime(input.loggedAt);
+  }
   if (input.mealSlot !== undefined) normalized.mealSlot = input.mealSlot;
   if (input.name !== undefined) normalized.name = input.name.trim();
   if (input.kcal !== undefined) normalized.kcal = normalizeZero(input.kcal);

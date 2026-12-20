@@ -328,6 +328,21 @@ progress.m3-progress-over::-moz-progress-bar {
   align-items: center;
 }
 
+.diary-status-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.diary-warning-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
 @media (max-width: 420px) {
   .app-header {
     padding: 0.75rem 0.75rem 0.5rem;

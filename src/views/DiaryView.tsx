@@ -1,15 +1,18 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   CreateMealRequestSchema,
   MEAL_FIELDS,
   UpdateMealRequestSchema,
   compareMealEntries,
   extractMealFieldErrors,
+  normalizeCreateMealPayload,
+  normalizeUpdateMealPayload,
   type DailySnapshot,
   type MealEntry,
   type MealField,
   type MealFieldErrors,
   type MealSlot,
+  type MealSource,
 } from "../../shared/diary.ts";
 import {
   checkMacroCalorieConsistency,
@@ -23,6 +26,13 @@ import {
 } from "../../shared/nutrition.ts";
 import { ApiError } from "../data/apiError.ts";
 import type { DataRepository } from "../data/repository.ts";
+import {
+  MealForm,
+  createEmptyMealForm,
+  mealToFormValues,
+  parseMealNumbers,
+  type MealFormValues,
+} from "./MealForm.tsx";
 
 export interface DiaryViewProps {
   repository: DataRepository;
@@ -47,79 +57,12 @@ const SLOT_LABELS: Record<MealSlotGroupKey, string> = {
   uncategorized: "Uncategorized",
 };
 
-const STRICT_INTEGER_PATTERN = /^-?\d+$/;
-const STRICT_NUMBER_PATTERN = /^-?(?:\d+\.?\d*|\.\d+)$/;
+const NON_MANUAL_SOURCE_LABELS: Partial<Record<MealSource, string>> = {
+  estimated: "Estimated",
+  saved_food: "Saved Food",
+};
+
 const MEAL_FIELD_SET: ReadonlySet<string> = new Set<string>(MEAL_FIELDS);
-
-interface MealFormValues {
-  name: string;
-  entryDate: string;
-  mealSlot: MealSlot | "";
-  kcal: string;
-  proteinG: string;
-  carbsG: string;
-  fatG: string;
-  assumption: string;
-}
-
-interface ParsedMealFormNumbers {
-  kcal?: number;
-  proteinG?: number;
-  carbsG?: number;
-  fatG?: number;
-  errors: MealFieldErrors;
-}
-
-function parseStrictInteger(raw: string, label: string): { value?: number; error?: string } {
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    return { error: `${label} is required.` };
-  }
-  if (!STRICT_INTEGER_PATTERN.test(trimmed)) {
-    return { error: `Enter a whole number for ${label.toLowerCase()}.` };
-  }
-  const value = Number(trimmed);
-  if (!Number.isSafeInteger(value)) {
-    return { error: `Enter a valid whole number for ${label.toLowerCase()}.` };
-  }
-  return { value };
-}
-
-function parseStrictNumber(raw: string, label: string): { value?: number; error?: string } {
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    return { error: `${label} is required.` };
-  }
-  if (!STRICT_NUMBER_PATTERN.test(trimmed)) {
-    return { error: "Enter a valid number using a dot for decimals, e.g. 12.5." };
-  }
-  const value = Number(trimmed);
-  if (!Number.isFinite(value)) {
-    return { error: "Enter a valid number using a dot for decimals, e.g. 12.5." };
-  }
-  return { value };
-}
-
-function parseMealNumbers(values: MealFormValues): ParsedMealFormNumbers {
-  const kcal = parseStrictInteger(values.kcal, "Calories");
-  const proteinG = parseStrictNumber(values.proteinG, "Protein");
-  const carbsG = parseStrictNumber(values.carbsG, "Carbs");
-  const fatG = parseStrictNumber(values.fatG, "Fat");
-
-  const errors: MealFieldErrors = {};
-  if (kcal.error) errors.kcal = kcal.error;
-  if (proteinG.error) errors.proteinG = proteinG.error;
-  if (carbsG.error) errors.carbsG = carbsG.error;
-  if (fatG.error) errors.fatG = fatG.error;
-
-  return {
-    kcal: kcal.value,
-    proteinG: proteinG.value,
-    carbsG: carbsG.value,
-    fatG: fatG.value,
-    errors,
-  };
-}
 
 function mapServerMealFieldErrors(error: ApiError): MealFieldErrors {
   const mapped: MealFieldErrors = {};
@@ -134,39 +77,6 @@ function mapServerMealFieldErrors(error: ApiError): MealFieldErrors {
   return mapped;
 }
 
-function clampPercent(value: number, target: number): number {
-  if (target <= 0) {
-    return 0;
-  }
-  return Math.min(100, Math.max(0, Math.round((value / target) * 100)));
-}
-
-function createEmptyMealForm(entryDate: string, defaultSlot: MealSlot): MealFormValues {
-  return {
-    name: "",
-    entryDate,
-    mealSlot: defaultSlot,
-    kcal: "0",
-    proteinG: "0",
-    carbsG: "0",
-    fatG: "0",
-    assumption: "",
-  };
-}
-
-function mealToFormValues(meal: MealEntry): MealFormValues {
-  return {
-    name: meal.name,
-    entryDate: meal.entryDate,
-    mealSlot: meal.mealSlot ?? "",
-    kcal: String(meal.kcal),
-    proteinG: String(meal.proteinG),
-    carbsG: String(meal.carbsG),
-    fatG: String(meal.fatG),
-    assumption: meal.assumption ?? "",
-  };
-}
-
 function rebuildSnapshotWithMeals(snapshot: DailySnapshot, nextMeals: MealEntry[]): DailySnapshot {
   const sortedMeals = [...nextMeals].sort(compareMealEntries);
   return {
@@ -174,6 +84,13 @@ function rebuildSnapshotWithMeals(snapshot: DailySnapshot, nextMeals: MealEntry[
     meals: sortedMeals,
     summary: computeDailySummary(snapshot.date, sortedMeals, snapshot.hydration, snapshot.settings),
   };
+}
+
+function upsertMealInList(meals: MealEntry[], nextMeal: MealEntry): MealEntry[] {
+  const exists = meals.some((entry) => entry.id === nextMeal.id);
+  return exists
+    ? meals.map((entry) => (entry.id === nextMeal.id ? nextMeal : entry))
+    : [...meals, nextMeal];
 }
 
 interface MacroProgressTileProps {
@@ -186,6 +103,7 @@ function MacroProgressTile({ label, value, target }: MacroProgressTileProps) {
   const isOver = target > 0 && value > target;
   const max = target > 0 ? target : 100;
   const progressValue = target > 0 ? Math.min(value, target) : 0;
+  const percent = target > 0 ? Math.round((value / target) * 100) : 0;
   return (
     <div className="m3-card-tonal stack-xs">
       <span className="muted-text">{label}</span>
@@ -195,275 +113,11 @@ function MacroProgressTile({ label, value, target }: MacroProgressTileProps) {
       <progress
         className={`m3-progress m3-progress-sm${isOver ? " m3-progress-over" : ""}`}
         aria-label={`${label} progress`}
+        aria-valuetext={`${value} of ${target} g (${percent}%)`}
         value={progressValue}
         max={max}
       />
     </div>
-  );
-}
-
-interface MealFormProps {
-  idPrefix: string;
-  values: MealFormValues;
-  fieldErrors: MealFieldErrors;
-  submitError: string | null;
-  submitting: boolean;
-  submitLabel: string;
-  submittingLabel: string;
-  onChange: <K extends keyof MealFormValues>(field: K, value: MealFormValues[K]) => void;
-  onSubmit: () => Promise<void>;
-  onCancel: () => void;
-  onRetry?: () => Promise<void>;
-}
-
-function MealForm({
-  idPrefix,
-  values,
-  fieldErrors,
-  submitError,
-  submitting,
-  submitLabel,
-  submittingLabel,
-  onChange,
-  onSubmit,
-  onCancel,
-  onRetry,
-}: MealFormProps) {
-  const livePreview = useMemo(() => {
-    const parsed = parseMealNumbers(values);
-    if (
-      parsed.kcal === undefined ||
-      parsed.proteinG === undefined ||
-      parsed.carbsG === undefined ||
-      parsed.fatG === undefined ||
-      parsed.kcal < 0 ||
-      parsed.proteinG < 0 ||
-      parsed.carbsG < 0 ||
-      parsed.fatG < 0
-    ) {
-      return null;
-    }
-    return checkMacroCalorieConsistency(parsed.kcal, parsed.proteinG, parsed.carbsG, parsed.fatG);
-  }, [values]);
-
-  function handleFormSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    void onSubmit();
-  }
-
-  return (
-    <form className="stack-md" noValidate onSubmit={handleFormSubmit}>
-      <div className="stack-sm">
-        <label htmlFor={`${idPrefix}-name`} className="field-label">
-          Meal name
-        </label>
-        <input
-          id={`${idPrefix}-name`}
-          type="text"
-          className="m3-input"
-          value={values.name}
-          onChange={(event) => onChange("name", event.target.value)}
-          disabled={submitting}
-          aria-invalid={Boolean(fieldErrors.name) || undefined}
-          aria-describedby={fieldErrors.name ? `${idPrefix}-name-error` : undefined}
-        />
-        {fieldErrors.name ? (
-          <span id={`${idPrefix}-name-error`} className="field-error" role="alert">
-            {fieldErrors.name}
-          </span>
-        ) : null}
-      </div>
-
-      <div className="form-grid-macros">
-        <div className="stack-sm">
-          <label htmlFor={`${idPrefix}-date`} className="field-label">
-            Meal date
-          </label>
-          <input
-            id={`${idPrefix}-date`}
-            type="date"
-            className="m3-input m3-select"
-            value={values.entryDate}
-            onChange={(event) => onChange("entryDate", event.target.value)}
-            disabled={submitting}
-            aria-invalid={Boolean(fieldErrors.entryDate) || undefined}
-            aria-describedby={fieldErrors.entryDate ? `${idPrefix}-date-error` : undefined}
-          />
-          {fieldErrors.entryDate ? (
-            <span id={`${idPrefix}-date-error`} className="field-error" role="alert">
-              {fieldErrors.entryDate}
-            </span>
-          ) : null}
-        </div>
-
-        <div className="stack-sm">
-          <label htmlFor={`${idPrefix}-slot`} className="field-label">
-            Meal slot
-          </label>
-          <select
-            id={`${idPrefix}-slot`}
-            className="m3-input m3-select"
-            value={values.mealSlot}
-            onChange={(event) => onChange("mealSlot", event.target.value as MealSlot | "")}
-            disabled={submitting}
-            aria-invalid={Boolean(fieldErrors.mealSlot) || undefined}
-          >
-            <option value="breakfast">Breakfast</option>
-            <option value="lunch">Lunch</option>
-            <option value="dinner">Dinner</option>
-            <option value="snack">Snack</option>
-            <option value="">Uncategorized</option>
-          </select>
-        </div>
-      </div>
-
-      <div className="form-grid-macros">
-        <div className="stack-sm">
-          <label htmlFor={`${idPrefix}-kcal`} className="field-label">
-            Calories (kcal)
-          </label>
-          <input
-            id={`${idPrefix}-kcal`}
-            type="text"
-            inputMode="numeric"
-            className="m3-input"
-            value={values.kcal}
-            onChange={(event) => onChange("kcal", event.target.value)}
-            disabled={submitting}
-            aria-invalid={Boolean(fieldErrors.kcal) || undefined}
-            aria-describedby={fieldErrors.kcal ? `${idPrefix}-kcal-error` : undefined}
-          />
-          {fieldErrors.kcal ? (
-            <span id={`${idPrefix}-kcal-error`} className="field-error" role="alert">
-              {fieldErrors.kcal}
-            </span>
-          ) : null}
-        </div>
-
-        <div className="stack-sm">
-          <label htmlFor={`${idPrefix}-protein`} className="field-label">
-            Protein (g)
-          </label>
-          <input
-            id={`${idPrefix}-protein`}
-            type="text"
-            inputMode="decimal"
-            className="m3-input"
-            value={values.proteinG}
-            onChange={(event) => onChange("proteinG", event.target.value)}
-            disabled={submitting}
-            aria-invalid={Boolean(fieldErrors.proteinG) || undefined}
-            aria-describedby={fieldErrors.proteinG ? `${idPrefix}-protein-error` : undefined}
-          />
-          {fieldErrors.proteinG ? (
-            <span id={`${idPrefix}-protein-error`} className="field-error" role="alert">
-              {fieldErrors.proteinG}
-            </span>
-          ) : null}
-        </div>
-
-        <div className="stack-sm">
-          <label htmlFor={`${idPrefix}-carbs`} className="field-label">
-            Carbs (g)
-          </label>
-          <input
-            id={`${idPrefix}-carbs`}
-            type="text"
-            inputMode="decimal"
-            className="m3-input"
-            value={values.carbsG}
-            onChange={(event) => onChange("carbsG", event.target.value)}
-            disabled={submitting}
-            aria-invalid={Boolean(fieldErrors.carbsG) || undefined}
-            aria-describedby={fieldErrors.carbsG ? `${idPrefix}-carbs-error` : undefined}
-          />
-          {fieldErrors.carbsG ? (
-            <span id={`${idPrefix}-carbs-error`} className="field-error" role="alert">
-              {fieldErrors.carbsG}
-            </span>
-          ) : null}
-        </div>
-
-        <div className="stack-sm">
-          <label htmlFor={`${idPrefix}-fat`} className="field-label">
-            Fat (g)
-          </label>
-          <input
-            id={`${idPrefix}-fat`}
-            type="text"
-            inputMode="decimal"
-            className="m3-input"
-            value={values.fatG}
-            onChange={(event) => onChange("fatG", event.target.value)}
-            disabled={submitting}
-            aria-invalid={Boolean(fieldErrors.fatG) || undefined}
-            aria-describedby={fieldErrors.fatG ? `${idPrefix}-fat-error` : undefined}
-          />
-          {fieldErrors.fatG ? (
-            <span id={`${idPrefix}-fat-error`} className="field-error" role="alert">
-              {fieldErrors.fatG}
-            </span>
-          ) : null}
-        </div>
-      </div>
-
-      <div className="stack-sm">
-        <label htmlFor={`${idPrefix}-assumption`} className="field-label">
-          Note / assumption (optional)
-        </label>
-        <input
-          id={`${idPrefix}-assumption`}
-          type="text"
-          className="m3-input"
-          value={values.assumption}
-          onChange={(event) => onChange("assumption", event.target.value)}
-          disabled={submitting}
-          aria-invalid={Boolean(fieldErrors.assumption) || undefined}
-          aria-describedby={fieldErrors.assumption ? `${idPrefix}-assumption-error` : undefined}
-        />
-        {fieldErrors.assumption ? (
-          <span id={`${idPrefix}-assumption-error`} className="field-error" role="alert">
-            {fieldErrors.assumption}
-          </span>
-        ) : null}
-      </div>
-
-      {livePreview?.hasWarning ? (
-        <output className="m3-banner-warning">
-          Macro Consistency Warning: 4-4-9 estimate is ~{livePreview.expectedKcal} kcal (differs by{" "}
-          {livePreview.deltaKcal} kcal). You can still save this entry.
-        </output>
-      ) : null}
-
-      {submitError ? (
-        <div className="m3-banner-error stack-sm" role="alert">
-          <span>{submitError}</span>
-          {onRetry ? (
-            <div>
-              <button
-                type="button"
-                className="m3-btn-outlined"
-                disabled={submitting}
-                onClick={() => {
-                  void onRetry();
-                }}
-              >
-                Retry
-              </button>
-            </div>
-          ) : null}
-        </div>
-      ) : null}
-
-      <div className="diary-meal-actions">
-        <button type="submit" className="m3-btn-filled" disabled={submitting}>
-          {submitting ? submittingLabel : submitLabel}
-        </button>
-        <button type="button" className="m3-btn-outlined" disabled={submitting} onClick={onCancel}>
-          Cancel
-        </button>
-      </div>
-    </form>
   );
 }
 
@@ -544,12 +198,15 @@ export function DiaryView({ repository, onUnauthorized }: DiaryViewProps) {
     setLoading(true);
     setLoadError(null);
     setStatusBanner(null);
+    setAddSubmitting(false);
     setEditingMealId(null);
     setEditValues(null);
     setEditError(null);
     setEditFieldErrors({});
     setEditCanRetry(false);
+    setEditSubmitting(false);
     setConfirmDeleteId(null);
+    setDeletingMealId(null);
     setDeleteError(null);
     if (addOpen) {
       setAddOpen(false);
@@ -651,25 +308,29 @@ export function DiaryView({ repository, onUnauthorized }: DiaryViewProps) {
       return;
     }
 
+    const originDate = snapshot.date;
+    const originNavSeq = requestSeqRef.current;
+
     setAddFieldErrors({});
     setAddSubmitting(true);
     try {
-      const created = await repository.createMeal(validated.data);
+      const created = await repository.createMeal(normalizeCreateMealPayload(validated.data));
+      setSnapshot((prev) => {
+        if (!prev || prev.date !== created.entryDate) {
+          return prev;
+        }
+        return rebuildSnapshotWithMeals(prev, upsertMealInList(prev.meals, created));
+      });
+
+      if (requestSeqRef.current !== originNavSeq) {
+        return;
+      }
+
       pendingClientRequestIdRef.current = null;
       setAddOpen(false);
       setAddCanRetry(false);
 
-      if (created.entryDate === snapshot.date) {
-        setSnapshot((prev) => {
-          if (!prev || prev.date !== created.entryDate) {
-            return prev;
-          }
-          const exists = prev.meals.some((entry) => entry.id === created.id);
-          const nextMeals = exists
-            ? prev.meals.map((entry) => (entry.id === created.id ? created : entry))
-            : [...prev.meals, created];
-          return rebuildSnapshotWithMeals(prev, nextMeals);
-        });
+      if (created.entryDate === originDate) {
         setStatusBanner({ message: `Saved "${created.name}".` });
       } else {
         setStatusBanner({
@@ -682,6 +343,9 @@ export function DiaryView({ repository, onUnauthorized }: DiaryViewProps) {
         onUnauthorized();
         return;
       }
+      if (requestSeqRef.current !== originNavSeq) {
+        return;
+      }
       if (error instanceof ApiError && error.status === 400) {
         setAddFieldErrors(mapServerMealFieldErrors(error));
         setAddError(error.message);
@@ -692,7 +356,9 @@ export function DiaryView({ repository, onUnauthorized }: DiaryViewProps) {
         setAddCanRetry(true);
       }
     } finally {
-      setAddSubmitting(false);
+      if (requestSeqRef.current === originNavSeq) {
+        setAddSubmitting(false);
+      }
     }
   }
 
@@ -771,35 +437,43 @@ export function DiaryView({ repository, onUnauthorized }: DiaryViewProps) {
       return;
     }
 
+    const originDate = snapshot.date;
+    const originNavSeq = requestSeqRef.current;
+
     setEditFieldErrors({});
     setEditSubmitting(true);
     try {
-      const updated = await repository.updateMeal(mealId, validated.data);
-      setEditingMealId(null);
-      setEditValues(null);
-      setEditCanRetry(false);
-
-      if (updated.entryDate === snapshot.date) {
-        setSnapshot((prev) => {
-          if (!prev) {
-            return prev;
-          }
-          return rebuildSnapshotWithMeals(
-            prev,
-            prev.meals.map((entry) => (entry.id === updated.id ? updated : entry)),
-          );
-        });
-        setStatusBanner({ message: `Updated "${updated.name}".` });
-      } else {
-        setSnapshot((prev) => {
-          if (!prev) {
-            return prev;
-          }
+      const updated = await repository.updateMeal(
+        mealId,
+        normalizeUpdateMealPayload(validated.data),
+      );
+      setSnapshot((prev) => {
+        if (!prev) {
+          return prev;
+        }
+        if (prev.date === updated.entryDate) {
+          return rebuildSnapshotWithMeals(prev, upsertMealInList(prev.meals, updated));
+        }
+        if (prev.date === originDate) {
           return rebuildSnapshotWithMeals(
             prev,
             prev.meals.filter((entry) => entry.id !== updated.id),
           );
-        });
+        }
+        return prev;
+      });
+
+      if (requestSeqRef.current !== originNavSeq) {
+        return;
+      }
+
+      setEditingMealId(null);
+      setEditValues(null);
+      setEditCanRetry(false);
+
+      if (updated.entryDate === originDate) {
+        setStatusBanner({ message: `Updated "${updated.name}".` });
+      } else {
         setStatusBanner({
           message: `Moved meal to ${updated.entryDate}.`,
           targetDate: updated.entryDate,
@@ -808,6 +482,9 @@ export function DiaryView({ repository, onUnauthorized }: DiaryViewProps) {
     } catch (error) {
       if (error instanceof ApiError && error.status === 401 && onUnauthorized) {
         onUnauthorized();
+        return;
+      }
+      if (requestSeqRef.current !== originNavSeq) {
         return;
       }
       if (error instanceof ApiError && error.status === 400) {
@@ -819,7 +496,9 @@ export function DiaryView({ repository, onUnauthorized }: DiaryViewProps) {
         setEditCanRetry(true);
       }
     } finally {
-      setEditSubmitting(false);
+      if (requestSeqRef.current === originNavSeq) {
+        setEditSubmitting(false);
+      }
     }
   }
 
@@ -827,13 +506,16 @@ export function DiaryView({ repository, onUnauthorized }: DiaryViewProps) {
     if (deletingMealId) {
       return;
     }
+
+    const originDate = snapshot?.date ?? null;
+    const originNavSeq = requestSeqRef.current;
+
     setDeletingMealId(meal.id);
     setDeleteError(null);
     try {
       await repository.deleteMeal(meal.id);
-      setConfirmDeleteId(null);
       setSnapshot((prev) => {
-        if (!prev) {
+        if (!prev || prev.date !== originDate) {
           return prev;
         }
         return rebuildSnapshotWithMeals(
@@ -841,10 +523,19 @@ export function DiaryView({ repository, onUnauthorized }: DiaryViewProps) {
           prev.meals.filter((entry) => entry.id !== meal.id),
         );
       });
+
+      if (requestSeqRef.current !== originNavSeq) {
+        return;
+      }
+
+      setConfirmDeleteId(null);
       setStatusBanner({ message: `Deleted "${meal.name}".` });
     } catch (error) {
       if (error instanceof ApiError && error.status === 401 && onUnauthorized) {
         onUnauthorized();
+        return;
+      }
+      if (requestSeqRef.current !== originNavSeq) {
         return;
       }
       setDeleteError({
@@ -852,7 +543,9 @@ export function DiaryView({ repository, onUnauthorized }: DiaryViewProps) {
         message: "Unable to delete meal. Check your connection and retry.",
       });
     } finally {
-      setDeletingMealId(null);
+      if (requestSeqRef.current === originNavSeq) {
+        setDeletingMealId(null);
+      }
     }
   }
 
@@ -982,7 +675,8 @@ export function DiaryView({ repository, onUnauthorized }: DiaryViewProps) {
   }
 
   const { summary, settings } = snapshot;
-  const kcalPercent = clampPercent(summary.totalKcal, summary.kcalTarget);
+  const kcalPercent =
+    summary.kcalTarget > 0 ? Math.round((summary.totalKcal / summary.kcalTarget) * 100) : 0;
   const kcalDelta = summary.kcalTarget - summary.totalKcal;
   const isKcalOver = summary.totalKcal > summary.kcalTarget;
 
@@ -991,20 +685,18 @@ export function DiaryView({ repository, onUnauthorized }: DiaryViewProps) {
       {dateNavCard}
 
       {statusBanner ? (
-        <output className="m3-banner-success">
-          <div className="row-between" style={{ flexWrap: "wrap" }}>
-            <span>{statusBanner.message}</span>
-            {statusBanner.targetDate ? (
-              <button
-                type="button"
-                className="m3-btn-outlined"
-                onClick={() => navigateToDate(statusBanner.targetDate)}
-              >
-                View {statusBanner.targetDate}
-              </button>
-            ) : null}
-          </div>
-        </output>
+        <div className="m3-banner-success diary-status-banner">
+          <output>{statusBanner.message}</output>
+          {statusBanner.targetDate ? (
+            <button
+              type="button"
+              className="m3-btn-outlined"
+              onClick={() => navigateToDate(statusBanner.targetDate)}
+            >
+              View {statusBanner.targetDate}
+            </button>
+          ) : null}
+        </div>
       ) : null}
 
       <section className="m3-card stack-md" aria-label="Daily Targets summary">
@@ -1026,6 +718,7 @@ export function DiaryView({ repository, onUnauthorized }: DiaryViewProps) {
         <progress
           className={`m3-progress${isKcalOver ? " m3-progress-over" : ""}`}
           aria-label="Daily calories progress"
+          aria-valuetext={`${summary.totalKcal} of ${summary.kcalTarget} kcal (${kcalPercent}%)`}
           value={Math.min(summary.totalKcal, summary.kcalTarget)}
           max={summary.kcalTarget}
         />
@@ -1122,6 +815,7 @@ export function DiaryView({ repository, onUnauthorized }: DiaryViewProps) {
                   meal.fatG,
                 );
                 const localTime = formatLocalTime(meal.loggedAt, settings.timezone);
+                const provenanceLabel = NON_MANUAL_SOURCE_LABELS[meal.source];
 
                 return (
                   <li key={meal.id} className="m3-card-tonal diary-meal-item stack-sm">
@@ -1152,17 +846,21 @@ export function DiaryView({ repository, onUnauthorized }: DiaryViewProps) {
                           <strong className="diary-tabular">{meal.kcal} kcal</strong>
                         </div>
 
-                        <div className="diary-chip-row">
-                          <span className="m3-chip">{meal.source}</span>
-                          {consistency.hasWarning ? (
-                            <span
-                              className="m3-chip m3-chip-warning"
-                              title={`4-4-9 estimate: ~${consistency.expectedKcal} kcal (differs by ${consistency.deltaKcal} kcal)`}
-                            >
-                              Macro check
+                        {provenanceLabel ? (
+                          <div className="diary-chip-row">
+                            <span className="m3-chip">{provenanceLabel}</span>
+                          </div>
+                        ) : null}
+
+                        {consistency.hasWarning ? (
+                          <div className="diary-warning-row">
+                            <span className="m3-chip m3-chip-warning">Macro check</span>
+                            <span className="muted-text diary-tabular">
+                              4-4-9 estimate: ~{consistency.expectedKcal} kcal (differs by{" "}
+                              {consistency.deltaKcal} kcal)
                             </span>
-                          ) : null}
-                        </div>
+                          </div>
+                        ) : null}
 
                         {meal.assumption ? <p className="muted-text">{meal.assumption}</p> : null}
 

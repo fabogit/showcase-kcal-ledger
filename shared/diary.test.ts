@@ -100,6 +100,7 @@ describe("shared diary Zod v4 schemas", () => {
 
     const invalidUpdates: unknown[] = [
       {},
+      { name: undefined },
       { id: "other" },
       { clientRequestId: "other" },
       { source: "estimated" },
@@ -152,6 +153,7 @@ describe("shared diary Zod v4 schemas", () => {
     const normalizedCreate = normalizeCreateMealPayload(
       CreateMealRequestSchema.parse({
         ...validCreatePayload,
+        loggedAt: "2026-06-15T10:00:00Z",
         kcal: -0,
         proteinG: -0,
         carbsG: -0,
@@ -160,6 +162,7 @@ describe("shared diary Zod v4 schemas", () => {
         rawInput: "",
       }),
     );
+    expect(normalizedCreate.loggedAt).toBe("2026-06-15T10:00:00.000Z");
     expect(Object.is(normalizedCreate.kcal, 0)).toBe(true);
     expect(Object.is(normalizedCreate.proteinG, 0)).toBe(true);
     expect(Object.is(normalizedCreate.carbsG, 0)).toBe(true);
@@ -169,12 +172,30 @@ describe("shared diary Zod v4 schemas", () => {
 
     const normalizedUpdate = normalizeUpdateMealPayload(
       UpdateMealRequestSchema.parse({
+        loggedAt: "2026-06-15T10:00:00Z",
         proteinG: -0,
         assumption: "  ",
       }),
     );
+    expect(normalizedUpdate.loggedAt).toBe("2026-06-15T10:00:00.000Z");
     expect(Object.is(normalizedUpdate.proteinG, 0)).toBe(true);
     expect(normalizedUpdate.assumption).toBeNull();
+
+    // Canonicalized 10:00:00.000Z sorts BEFORE 10:00:00.500Z under ASCII comparison.
+    expect(
+      compareMealEntries(
+        {
+          id: "earlier",
+          loggedAt: normalizedCreate.loggedAt as string,
+          createdAt: "2026-06-15T10:00:00.000Z",
+        },
+        {
+          id: "later",
+          loggedAt: "2026-06-15T10:00:00.500Z",
+          createdAt: "2026-06-15T10:00:00.500Z",
+        },
+      ),
+    ).toBe(-1);
 
     const failed = CreateMealRequestSchema.safeParse({
       ...validCreatePayload,

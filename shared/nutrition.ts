@@ -1,9 +1,8 @@
+import type { MealSlot } from "./diary.ts";
 import type { UserSettings } from "./settings.ts";
 
 export const MACRO_CONSISTENCY_MIN_KCAL = 50;
 export const MACRO_CONSISTENCY_THRESHOLD = 0.15;
-
-export type DefaultMealSlot = "breakfast" | "lunch" | "dinner" | "snack";
 
 export interface MealMacrosLike {
   kcal: number;
@@ -41,11 +40,14 @@ const ISO_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
 
 /**
  * Rounds a gram macro value to 0.1 g without IEEE-754 decimal drift, NaN on
- * scientific-notation inputs (e.g. 1e-7), or signed zero (-0).
+ * scientific-notation inputs (e.g. 1e-7 or 1e21), or signed zero (-0).
  */
 export function roundMacroG(value: number): number {
   if (!Number.isFinite(value)) {
     return 0;
+  }
+  if (Math.abs(value) >= 1e20) {
+    return Math.round(value);
   }
   const rounded = Math.round(Number(`${value.toFixed(6)}e1`)) / 10;
   return rounded === 0 ? 0 : rounded;
@@ -144,13 +146,10 @@ export function isValidIsoDate(value: string): boolean {
  * DST transitions never skip or repeat a Diary Day.
  */
 export function shiftIsoDate(isoDate: string, deltaDays: number): string {
-  const match = ISO_DATE_PATTERN.exec(isoDate);
-  if (!match) {
+  if (!isValidIsoDate(isoDate)) {
     throw new RangeError(`Invalid ISO date: ${isoDate}`);
   }
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
+  const [year, month, day] = isoDate.split("-").map(Number);
   const shifted = new Date(Date.UTC(year, month - 1, day + deltaDays));
   const y = String(shifted.getUTCFullYear()).padStart(4, "0");
   const m = String(shifted.getUTCMonth() + 1).padStart(2, "0");
@@ -158,18 +157,33 @@ export function shiftIsoDate(isoDate: string, deltaDays: number): string {
   return `${y}-${m}-${d}`;
 }
 
-function createDateTimeFormatter(
+type FormatterVariant = "date" | "hour" | "time";
+
+const FORMATTER_CACHE = new Map<string, Intl.DateTimeFormat>();
+
+function getCachedFormatter(
   timeZone: string,
+  variant: FormatterVariant,
   options: Intl.DateTimeFormatOptions,
 ): Intl.DateTimeFormat {
+  const key = `${timeZone}:${variant}`;
+  const cached = FORMATTER_CACHE.get(key);
+  if (cached) {
+    return cached;
+  }
+
+  let formatter: Intl.DateTimeFormat;
   try {
-    return new Intl.DateTimeFormat("en-US", { ...options, timeZone });
+    formatter = new Intl.DateTimeFormat("en-US", { ...options, timeZone });
   } catch (error) {
     if (error instanceof RangeError && timeZone !== "UTC") {
-      return new Intl.DateTimeFormat("en-US", { ...options, timeZone: "UTC" });
+      return getCachedFormatter("UTC", variant, options);
     }
     throw error;
   }
+
+  FORMATTER_CACHE.set(key, formatter);
+  return formatter;
 }
 
 function extractPart(parts: Intl.DateTimeFormatPart[], type: Intl.DateTimeFormatPartTypes): string {
@@ -181,7 +195,7 @@ function extractPart(parts: Intl.DateTimeFormatPart[], type: Intl.DateTimeFormat
  * Falls back safely to UTC if the runtime rejects an unknown time zone.
  */
 export function getLocalDateString(date: Date, timeZone = "UTC"): string {
-  const formatter = createDateTimeFormatter(timeZone, {
+  const formatter = getCachedFormatter(timeZone, "date", {
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
@@ -198,8 +212,8 @@ export function getLocalDateString(date: Date, timeZone = "UTC"): string {
  * 05:00-10:59 breakfast, 11:00-14:59 lunch, 15:00-17:59 snack,
  * 18:00-21:59 dinner, 22:00-04:59 snack.
  */
-export function getDefaultMealSlotForTime(date: Date, timeZone = "UTC"): DefaultMealSlot {
-  const formatter = createDateTimeFormatter(timeZone, {
+export function getDefaultMealSlotForTime(date: Date, timeZone = "UTC"): MealSlot {
+  const formatter = getCachedFormatter(timeZone, "hour", {
     hour: "2-digit",
     hourCycle: "h23",
   });
@@ -226,7 +240,7 @@ export function formatLocalTime(isoTimestamp: string, timeZone = "UTC"): string 
   if (Number.isNaN(date.getTime())) {
     return "";
   }
-  const formatter = createDateTimeFormatter(timeZone, {
+  const formatter = getCachedFormatter(timeZone, "time", {
     hour: "2-digit",
     minute: "2-digit",
     hourCycle: "h23",

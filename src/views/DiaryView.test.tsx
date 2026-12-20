@@ -132,14 +132,36 @@ describe("DiaryView UI seam", () => {
     const breakfastSection = screen.getByRole("region", { name: "Breakfast" });
     expect(within(breakfastSection).getByText("350 kcal total")).toBeInTheDocument();
     expect(within(breakfastSection).getByText("Oatmeal")).toBeInTheDocument();
+    expect(within(breakfastSection).queryByText("user")).not.toBeInTheDocument();
 
     const dinnerSection = screen.getByRole("region", { name: "Dinner" });
     expect(within(dinnerSection).getByText("125 kcal total")).toBeInTheDocument();
     expect(within(dinnerSection).getByText("Macro check")).toBeInTheDocument();
+    expect(
+      within(dinnerSection).getByText("4-4-9 estimate: ~16 kcal (differs by 109 kcal)"),
+    ).toBeInTheDocument();
 
     const uncatSection = screen.getByRole("region", { name: "Uncategorized" });
     expect(within(uncatSection).getByText("100 kcal total")).toBeInTheDocument();
     expect(within(uncatSection).getByText("Mystery bite")).toBeInTheDocument();
+  });
+
+  it("displays unclamped over-target calorie percentage chip while clamping progress bar value", async () => {
+    const repo = createStubRepository({
+      getDailySnapshot: vi.fn<DataRepository["getDailySnapshot"]>(async () =>
+        makeSnapshot("2026-06-15", [makeMeal({ id: "m-over", name: "Feast", kcal: 2500 })], {
+          dailyKcalTarget: 2000,
+        }),
+      ),
+    });
+
+    render(<DiaryView repository={repo} />);
+    expect(await screen.findByText("2500 / 2000 kcal")).toBeInTheDocument();
+    expect(screen.getByText("125%")).toBeInTheDocument();
+    expect(screen.getByText("500 kcal over target")).toBeInTheDocument();
+    const progress = screen.getByLabelText("Daily calories progress");
+    expect(progress).toHaveAttribute("value", "2000");
+    expect(progress).toHaveAttribute("max", "2000");
   });
 
   it("navigates Previous/Next/Today/date picker and ignores stale out-of-order responses", async () => {
@@ -331,7 +353,7 @@ describe("DiaryView UI seam", () => {
     expect(await screen.findByText("Yesterday toast")).toBeInTheDocument();
   });
 
-  it("edits a meal (changing slot and moving date) and deletes with two-step confirmation and retry", async () => {
+  it("deletes a meal with two-step confirmation and recovers from transient delete failure with Retry", async () => {
     const user = userEvent.setup();
     const initialMeal = makeMeal({ id: "m-1", name: "Oatmeal", kcal: 350, mealSlot: "breakfast" });
     const deleteMeal = vi
@@ -340,18 +362,9 @@ describe("DiaryView UI seam", () => {
       .mockResolvedValueOnce(undefined);
 
     const repo = createStubRepository({
-      getDailySnapshot: vi.fn<DataRepository["getDailySnapshot"]>(async (date?: string) =>
-        date === "2026-06-14"
-          ? makeSnapshot("2026-06-14", [
-              makeMeal({ id: "m-1", entryDate: "2026-06-14", name: "Oatmeal", kcal: 400 }),
-            ])
-          : makeSnapshot("2026-06-15", [initialMeal]),
+      getDailySnapshot: vi.fn<DataRepository["getDailySnapshot"]>(async () =>
+        makeSnapshot("2026-06-15", [initialMeal]),
       ),
-      updateMeal: vi.fn<DataRepository["updateMeal"]>(async (id, input) => ({
-        ...initialMeal,
-        id,
-        ...input,
-      })),
       deleteMeal,
     });
 
@@ -366,6 +379,123 @@ describe("DiaryView UI seam", () => {
 
     await user.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByText("0 / 2000 kcal")).toBeInTheDocument();
+  });
+
+  it("edits a meal on the same Diary Day (changing slot and macros), updates DailySummary and slot subtotals, and recovers from Edit failure with Retry", async () => {
+    const user = userEvent.setup();
+    const oatmeal = makeMeal({
+      id: "m-1",
+      name: "Oatmeal",
+      kcal: 350,
+      proteinG: 14,
+      carbsG: 56,
+      fatG: 7,
+      mealSlot: "breakfast",
+    });
+    const salad = makeMeal({
+      id: "m-2",
+      name: "Salad",
+      kcal: 450,
+      proteinG: 35,
+      carbsG: 20,
+      fatG: 25,
+      mealSlot: "lunch",
+      loggedAt: "2026-06-15T12:30:00.000Z",
+    });
+
+    const updateMeal = vi
+      .fn<DataRepository["updateMeal"]>()
+      .mockRejectedValueOnce(new TypeError("Offline"))
+      .mockImplementationOnce(async (id, input) => ({
+        ...oatmeal,
+        id,
+        ...input,
+      }));
+
+    const repo = createStubRepository({
+      getDailySnapshot: vi.fn<DataRepository["getDailySnapshot"]>(async () =>
+        makeSnapshot("2026-06-15", [oatmeal, salad]),
+      ),
+      updateMeal,
+    });
+
+    render(<DiaryView repository={repo} />);
+    expect(await screen.findByText("800 / 2000 kcal")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Edit Oatmeal" }));
+    await user.selectOptions(screen.getByLabelText("Meal slot"), "lunch");
+    await user.clear(screen.getByLabelText("Calories (kcal)"));
+    await user.type(screen.getByLabelText("Calories (kcal)"), "420");
+    await user.clear(screen.getByLabelText("Protein (g)"));
+    await user.type(screen.getByLabelText("Protein (g)"), "20");
+
+    // Transient Edit failure keeps form values and totals unchanged.
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Unable to update meal/i);
+    expect(screen.getByLabelText("Calories (kcal)")).toHaveValue("420");
+    expect(screen.getByText("800 / 2000 kcal")).toBeInTheDocument();
+
+    // Retry succeeds and updates DailySummary + moved slot subtotal immediately.
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("870 / 2000 kcal")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Breakfast" })).not.toBeInTheDocument();
+
+    const lunchSection = screen.getByRole("region", { name: "Lunch" });
+    expect(within(lunchSection).getByText("870 kcal total")).toBeInTheDocument();
+    expect(within(lunchSection).getByText("Oatmeal")).toBeInTheDocument();
+    expect(within(lunchSection).getByText("Salad")).toBeInTheDocument();
+  });
+
+  it("does not remove a moved meal or corrupt DailySummary when Owner navigates to destination date while PATCH is in flight", async () => {
+    const user = userEvent.setup();
+    const initialMeal = makeMeal({ id: "m-1", name: "Oatmeal", kcal: 350, mealSlot: "breakfast" });
+    const movedMeal = makeMeal({
+      id: "m-1",
+      entryDate: "2026-06-14",
+      name: "Oatmeal",
+      kcal: 400,
+      mealSlot: "breakfast",
+    });
+
+    let resolvePatch!: (meal: MealEntry) => void;
+    const updateMeal = vi.fn<DataRepository["updateMeal"]>(
+      () =>
+        new Promise<MealEntry>((resolve) => {
+          resolvePatch = resolve;
+        }),
+    );
+
+    const repo = createStubRepository({
+      getDailySnapshot: vi.fn<DataRepository["getDailySnapshot"]>(async (date?: string) =>
+        date === "2026-06-14"
+          ? makeSnapshot("2026-06-14", [movedMeal])
+          : makeSnapshot("2026-06-15", [initialMeal]),
+      ),
+      updateMeal,
+    });
+
+    render(<DiaryView repository={repo} />);
+    expect(await screen.findByText("350 / 2000 kcal")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Edit Oatmeal" }));
+    const dateInput = screen.getByLabelText("Meal date");
+    fireEvent.change(dateInput, { target: { value: "2026-06-14" } });
+    await user.clear(screen.getByLabelText("Calories (kcal)"));
+    await user.type(screen.getByLabelText("Calories (kcal)"), "400");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    // Navigate to destination day 2026-06-14 BEFORE PATCH settles.
+    await user.click(screen.getByRole("button", { name: "Previous day" }));
+    expect(await screen.findByText("400 / 2000 kcal")).toBeInTheDocument();
+    expect(screen.getByText("Oatmeal")).toBeInTheDocument();
+
+    // Now resolve the in-flight PATCH — must NOT filter out Oatmeal from 2026-06-14.
+    resolvePatch(movedMeal);
+    await waitFor(() => {
+      expect(screen.getByText("Oatmeal")).toBeInTheDocument();
+      expect(screen.getByText("400 / 2000 kcal")).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
 
   it("edits a meal entry date to move it out of the current Diary Day", async () => {
