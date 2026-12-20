@@ -826,6 +826,7 @@ describe("Worker HTTP boundary seam", () => {
       failingEnv,
     );
     expect(getRes.status).toBe(500);
+    expect(getRes.headers.get("Cache-Control")).toBe("no-store");
     const getText = await getRes.text();
     expect(JSON.parse(getText)).toEqual({ error: "Internal server error" });
     expect(getText).not.toContain("SQLITE_CORRUPT");
@@ -843,6 +844,7 @@ describe("Worker HTTP boundary seam", () => {
       failingEnv,
     );
     expect(putRes.status).toBe(500);
+    expect(putRes.headers.get("Cache-Control")).toBe("no-store");
     const putText = await putRes.text();
     expect(JSON.parse(putText)).toEqual({ error: "Internal server error" });
     expect(putText).not.toContain("SQLITE_CORRUPT");

@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import {
+  SETTINGS_FIELDS,
   UpdateSettingsRequestSchema,
   extractSettingsFieldErrors,
+  normalizeSettingsPayload,
   type EstimationMode,
   type SettingsField,
   type SettingsFieldErrors,
@@ -10,6 +12,7 @@ import {
 import {
   getSupportedTimeZones,
   groupTimeZonesByRegion,
+  isMappedCanonicalTimeZone,
   normalizeBrowserTimeZone,
 } from "../../shared/timezone.ts";
 import { ApiError } from "../data/apiError.ts";
@@ -56,6 +59,62 @@ const ESTIMATION_MODE_OPTIONS: ReadonlyArray<{
 
 const STRICT_INTEGER_PATTERN = /^-?\d+$/;
 const STRICT_NUMBER_PATTERN = /^-?(?:\d+\.?\d*|\.\d+)$/;
+const SETTINGS_FIELD_SET: ReadonlySet<string> = new Set<string>(SETTINGS_FIELDS);
+
+interface NumericTargetFieldProps {
+  id: string;
+  name: SettingsField;
+  label: string;
+  inputMode: "numeric" | "decimal";
+  value: string;
+  disabled: boolean;
+  error?: string;
+  hint?: string;
+  onChange: (value: string) => void;
+}
+
+function NumericTargetField({
+  id,
+  name,
+  label,
+  inputMode,
+  value,
+  disabled,
+  error,
+  hint,
+  onChange,
+}: NumericTargetFieldProps) {
+  const errorId = `${id}-error`;
+  const hintId = `${id}-hint`;
+  return (
+    <div className="stack-sm">
+      <label htmlFor={id} className="field-label">
+        {label}
+      </label>
+      <input
+        id={id}
+        name={name}
+        type="text"
+        inputMode={inputMode}
+        className="m3-input"
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        disabled={disabled}
+        aria-invalid={Boolean(error) || undefined}
+        aria-describedby={error ? errorId : hint ? hintId : undefined}
+      />
+      {error ? (
+        <span id={errorId} className="field-error" role="alert">
+          {error}
+        </span>
+      ) : hint ? (
+        <span id={hintId} className="muted-text">
+          {hint}
+        </span>
+      ) : null}
+    </div>
+  );
+}
 
 function settingsToFormState(settings: UserSettings): SettingsFormState {
   return {
@@ -122,17 +181,8 @@ function mapServerFieldErrors(error: ApiError): SettingsFieldErrors {
   if (!error.fieldErrors) {
     return mapped;
   }
-  const allowed: ReadonlySet<string> = new Set<SettingsField>([
-    "dailyKcalTarget",
-    "dailyProteinTargetG",
-    "dailyCarbsTargetG",
-    "dailyFatTargetG",
-    "dailyWaterTargetMl",
-    "timezone",
-    "defaultEstimationMode",
-  ]);
   for (const [key, message] of Object.entries(error.fieldErrors)) {
-    if (allowed.has(key) && message) {
+    if (SETTINGS_FIELD_SET.has(key) && message) {
       mapped[key as SettingsField] = message;
     }
   }
@@ -190,25 +240,34 @@ export function SettingsView({
     };
   }, [repository, loadAttempt, onUnauthorized]);
 
-  const timeZoneGroups = useMemo(() => {
-    const query = timeZoneFilter.trim().toLowerCase();
-    const filtered = query
+  const persistedTimeZone = persistedSettings?.timezone;
+  const selectedTimeZone = form?.timezone;
+  const trimmedTimeZoneFilter = timeZoneFilter.trim().toLowerCase();
+
+  const { timeZoneGroups, filteredMatchCount } = useMemo(() => {
+    const filtered = trimmedTimeZoneFilter
       ? allTimeZones.filter((zone) => {
           const lower = zone.toLowerCase();
-          return lower.includes(query) || lower.replaceAll("_", " ").includes(query);
+          return (
+            lower.includes(trimmedTimeZoneFilter) ||
+            lower.replaceAll("_", " ").includes(trimmedTimeZoneFilter)
+          );
         })
       : allTimeZones;
 
     const extraZones: string[] = [];
-    if (persistedSettings?.timezone) {
-      extraZones.push(persistedSettings.timezone);
+    if (!trimmedTimeZoneFilter && persistedTimeZone) {
+      extraZones.push(persistedTimeZone);
     }
-    if (form?.timezone) {
-      extraZones.push(form.timezone);
+    if (selectedTimeZone) {
+      extraZones.push(selectedTimeZone);
     }
 
-    return groupTimeZonesByRegion(filtered, extraZones);
-  }, [allTimeZones, timeZoneFilter, persistedSettings, form]);
+    return {
+      timeZoneGroups: groupTimeZonesByRegion(filtered, extraZones),
+      filteredMatchCount: filtered.length,
+    };
+  }, [allTimeZones, trimmedTimeZoneFilter, persistedTimeZone, selectedTimeZone]);
 
   function updateField<K extends keyof SettingsFormState>(field: K, value: SettingsFormState[K]) {
     setForm((prev) => (prev ? { ...prev, [field]: value } : prev));
@@ -307,13 +366,13 @@ export function SettingsView({
     if (!schemaResult.success) {
       const formatted = extractSettingsFieldErrors(schemaResult.error);
       const errorKeys = Object.keys(formatted.fieldErrors ?? {});
-      const isOnlyUnchangedPersistedTimeZone =
+      const allowServerTimeZoneCheck =
         errorKeys.length === 1 &&
         errorKeys[0] === "timezone" &&
         form.timezone.length > 0 &&
-        form.timezone === persistedSettings?.timezone;
+        (form.timezone === persistedSettings?.timezone || isMappedCanonicalTimeZone(form.timezone));
 
-      if (!isOnlyUnchangedPersistedTimeZone) {
+      if (!allowServerTimeZoneCheck) {
         setFieldErrors(formatted.fieldErrors ?? {});
         setSubmitError(formatted.error);
         return;
@@ -325,7 +384,7 @@ export function SettingsView({
     setFieldErrors({});
     setSaving(true);
     try {
-      const saved = await repository.updateSettings(payloadToSend);
+      const saved = await repository.updateSettings(normalizeSettingsPayload(payloadToSend));
       setPersistedSettings(saved);
       setForm(settingsToFormState(saved));
       setSaveSuccess("Daily targets saved.");
@@ -396,132 +455,61 @@ export function SettingsView({
             void handleSubmit(event);
           }}
         >
-          <div className="stack-sm">
-            <label htmlFor="settings-kcal" className="field-label">
-              Daily calories (kcal)
-            </label>
-            <input
-              id="settings-kcal"
-              name="dailyKcalTarget"
-              type="text"
-              inputMode="numeric"
-              className="m3-input"
-              value={form.dailyKcalTarget}
-              onChange={(event) => updateField("dailyKcalTarget", event.target.value)}
-              disabled={saving}
-              aria-invalid={Boolean(fieldErrors.dailyKcalTarget) || undefined}
-              aria-describedby={fieldErrors.dailyKcalTarget ? "settings-kcal-error" : undefined}
-            />
-            {fieldErrors.dailyKcalTarget ? (
-              <span id="settings-kcal-error" className="field-error" role="alert">
-                {fieldErrors.dailyKcalTarget}
-              </span>
-            ) : null}
-          </div>
+          <NumericTargetField
+            id="settings-kcal"
+            name="dailyKcalTarget"
+            label="Daily calories (kcal)"
+            inputMode="numeric"
+            value={form.dailyKcalTarget}
+            disabled={saving}
+            error={fieldErrors.dailyKcalTarget}
+            onChange={(value) => updateField("dailyKcalTarget", value)}
+          />
 
           <div className="form-grid-macros">
-            <div className="stack-sm">
-              <label htmlFor="settings-protein" className="field-label">
-                Protein target (g)
-              </label>
-              <input
-                id="settings-protein"
-                name="dailyProteinTargetG"
-                type="text"
-                inputMode="decimal"
-                className="m3-input"
-                value={form.dailyProteinTargetG}
-                onChange={(event) => updateField("dailyProteinTargetG", event.target.value)}
-                disabled={saving}
-                aria-invalid={Boolean(fieldErrors.dailyProteinTargetG) || undefined}
-                aria-describedby={
-                  fieldErrors.dailyProteinTargetG ? "settings-protein-error" : undefined
-                }
-              />
-              {fieldErrors.dailyProteinTargetG ? (
-                <span id="settings-protein-error" className="field-error" role="alert">
-                  {fieldErrors.dailyProteinTargetG}
-                </span>
-              ) : null}
-            </div>
-
-            <div className="stack-sm">
-              <label htmlFor="settings-carbs" className="field-label">
-                Carbs target (g)
-              </label>
-              <input
-                id="settings-carbs"
-                name="dailyCarbsTargetG"
-                type="text"
-                inputMode="decimal"
-                className="m3-input"
-                value={form.dailyCarbsTargetG}
-                onChange={(event) => updateField("dailyCarbsTargetG", event.target.value)}
-                disabled={saving}
-                aria-invalid={Boolean(fieldErrors.dailyCarbsTargetG) || undefined}
-                aria-describedby={
-                  fieldErrors.dailyCarbsTargetG ? "settings-carbs-error" : undefined
-                }
-              />
-              {fieldErrors.dailyCarbsTargetG ? (
-                <span id="settings-carbs-error" className="field-error" role="alert">
-                  {fieldErrors.dailyCarbsTargetG}
-                </span>
-              ) : null}
-            </div>
-
-            <div className="stack-sm">
-              <label htmlFor="settings-fat" className="field-label">
-                Fat target (g)
-              </label>
-              <input
-                id="settings-fat"
-                name="dailyFatTargetG"
-                type="text"
-                inputMode="decimal"
-                className="m3-input"
-                value={form.dailyFatTargetG}
-                onChange={(event) => updateField("dailyFatTargetG", event.target.value)}
-                disabled={saving}
-                aria-invalid={Boolean(fieldErrors.dailyFatTargetG) || undefined}
-                aria-describedby={fieldErrors.dailyFatTargetG ? "settings-fat-error" : undefined}
-              />
-              {fieldErrors.dailyFatTargetG ? (
-                <span id="settings-fat-error" className="field-error" role="alert">
-                  {fieldErrors.dailyFatTargetG}
-                </span>
-              ) : null}
-            </div>
-          </div>
-
-          <div className="stack-sm">
-            <label htmlFor="settings-water" className="field-label">
-              Hydration target (ml)
-            </label>
-            <input
-              id="settings-water"
-              name="dailyWaterTargetMl"
-              type="text"
-              inputMode="numeric"
-              className="m3-input"
-              value={form.dailyWaterTargetMl}
-              onChange={(event) => updateField("dailyWaterTargetMl", event.target.value)}
+            <NumericTargetField
+              id="settings-protein"
+              name="dailyProteinTargetG"
+              label="Protein target (g)"
+              inputMode="decimal"
+              value={form.dailyProteinTargetG}
               disabled={saving}
-              aria-invalid={Boolean(fieldErrors.dailyWaterTargetMl) || undefined}
-              aria-describedby={
-                fieldErrors.dailyWaterTargetMl ? "settings-water-error" : "settings-water-hint"
-              }
+              error={fieldErrors.dailyProteinTargetG}
+              onChange={(value) => updateField("dailyProteinTargetG", value)}
             />
-            {fieldErrors.dailyWaterTargetMl ? (
-              <span id="settings-water-error" className="field-error" role="alert">
-                {fieldErrors.dailyWaterTargetMl}
-              </span>
-            ) : (
-              <span id="settings-water-hint" className="muted-text">
-                Set to 0 ml to disable the daily hydration target.
-              </span>
-            )}
+            <NumericTargetField
+              id="settings-carbs"
+              name="dailyCarbsTargetG"
+              label="Carbs target (g)"
+              inputMode="decimal"
+              value={form.dailyCarbsTargetG}
+              disabled={saving}
+              error={fieldErrors.dailyCarbsTargetG}
+              onChange={(value) => updateField("dailyCarbsTargetG", value)}
+            />
+            <NumericTargetField
+              id="settings-fat"
+              name="dailyFatTargetG"
+              label="Fat target (g)"
+              inputMode="decimal"
+              value={form.dailyFatTargetG}
+              disabled={saving}
+              error={fieldErrors.dailyFatTargetG}
+              onChange={(value) => updateField("dailyFatTargetG", value)}
+            />
           </div>
+
+          <NumericTargetField
+            id="settings-water"
+            name="dailyWaterTargetMl"
+            label="Hydration target (ml)"
+            inputMode="numeric"
+            value={form.dailyWaterTargetMl}
+            disabled={saving}
+            error={fieldErrors.dailyWaterTargetMl}
+            hint="Set to 0 ml to disable the daily hydration target."
+            onChange={(value) => updateField("dailyWaterTargetMl", value)}
+          />
 
           <hr className="m3-divider" />
 
@@ -572,18 +560,22 @@ export function SettingsView({
                 </optgroup>
               ))}
             </select>
+            {trimmedTimeZoneFilter && filteredMatchCount === 0 ? (
+              <p className="muted-text">No matching time zones. Showing current selection.</p>
+            ) : null}
             {fieldErrors.timezone ? (
               <span id="settings-timezone-error" className="field-error" role="alert">
                 {fieldErrors.timezone}
               </span>
             ) : null}
-            {timeZoneNotice ? <p className="muted-text">{timeZoneNotice}</p> : null}
+            {timeZoneNotice ? <output className="muted-text">{timeZoneNotice}</output> : null}
           </div>
 
           <fieldset
             className="m3-fieldset"
             disabled={saving}
             aria-invalid={Boolean(fieldErrors.defaultEstimationMode) || undefined}
+            aria-describedby={fieldErrors.defaultEstimationMode ? "settings-mode-error" : undefined}
           >
             <legend className="field-label">Default Estimation Mode</legend>
             <div className="m3-radio-group">
@@ -612,7 +604,7 @@ export function SettingsView({
               })}
             </div>
             {fieldErrors.defaultEstimationMode ? (
-              <span className="field-error" role="alert">
+              <span id="settings-mode-error" className="field-error" role="alert">
                 {fieldErrors.defaultEstimationMode}
               </span>
             ) : null}

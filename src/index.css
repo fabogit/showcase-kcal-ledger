@@ -93,6 +93,7 @@ html.dark .m3-card {
 }
 
 .m3-banner-warning {
+  display: block;
   background-color: var(--md-sys-color-warning-container);
   color: var(--md-sys-color-on-warning-container);
   border-radius: var(--md-sys-shape-corner-medium);
@@ -133,6 +134,7 @@ html.dark .m3-card {
   background-color: var(--md-sys-color-primary);
   color: var(--md-sys-color-on-primary);
   border: none;
+  min-height: 44px;
   padding: 0.6875rem 1.25rem;
 }
 
@@ -160,8 +162,14 @@ html.dark .m3-card {
 
 .m3-field-group {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.5rem;
   align-items: stretch;
+}
+
+.m3-field-group .m3-input {
+  flex: 1 1 200px;
+  min-width: 0;
 }
 
 .m3-input {
@@ -305,6 +313,10 @@ html.dark .m3-card {
 
 .m3-radio-option:hover {
   background-color: var(--md-sys-color-surface-container-low);
+}
+
+html.dark .m3-radio-option:hover {
+  background-color: var(--md-sys-color-surface-container-high);
 }
 
 .m3-radio-option input[type="radio"] {

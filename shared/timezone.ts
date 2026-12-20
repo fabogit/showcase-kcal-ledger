@@ -11,6 +11,10 @@ const MODERN_IANA_ALIAS_MAP: Readonly<Record<string, string>> = {
   "Asia/Kolkata": "Asia/Calcutta",
 };
 
+const MAPPED_CANONICAL_TIME_ZONES: ReadonlySet<string> = new Set(
+  Object.values(MODERN_IANA_ALIAS_MAP),
+);
+
 export interface TimeZoneRegionGroup {
   region: string;
   zones: string[];
@@ -32,18 +36,23 @@ export function getSupportedTimeZones(): readonly string[] {
 }
 
 /**
- * Maps known modern IANA links emitted by non-V8 browsers to canonical runtime names
- * before validating against isValidIanaTimeZone.
+ * Returns true for explicit canonical targets produced by MODERN_IANA_ALIAS_MAP
+ * so non-V8 browsers can submit mapped workerd-canonical zones for authoritative server validation.
+ */
+export function isMappedCanonicalTimeZone(value: string): boolean {
+  return MAPPED_CANONICAL_TIME_ZONES.has(value);
+}
+
+/**
+ * Maps known modern IANA links emitted by non-V8 browsers directly to workerd-canonical
+ * names (without reverting when absent from the browser's Intl set), otherwise checks
+ * isValidIanaTimeZone.
  */
 export function normalizeBrowserTimeZone(rawTimeZone: string): string | null {
-  const mapped = MODERN_IANA_ALIAS_MAP[rawTimeZone] ?? rawTimeZone;
-  if (isValidIanaTimeZone(mapped)) {
-    return mapped;
+  if (Object.hasOwn(MODERN_IANA_ALIAS_MAP, rawTimeZone)) {
+    return MODERN_IANA_ALIAS_MAP[rawTimeZone];
   }
-  if (mapped !== rawTimeZone && isValidIanaTimeZone(rawTimeZone)) {
-    return rawTimeZone;
-  }
-  return null;
+  return isValidIanaTimeZone(rawTimeZone) ? rawTimeZone : null;
 }
 
 /**

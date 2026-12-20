@@ -114,8 +114,9 @@ function sanitizeEstimationMode(value: unknown): UserSettings["defaultEstimation
 const ISO_DATETIME_SCHEMA = z.iso.datetime();
 
 function sanitizeUpdatedAt(value: unknown): string | null {
-  if (ISO_DATETIME_SCHEMA.safeParse(value).success) {
-    return value as string;
+  const parsed = ISO_DATETIME_SCHEMA.safeParse(value);
+  if (parsed.success) {
+    return parsed.data;
   }
   warnCorruptedField("updated_at", null);
   return null;

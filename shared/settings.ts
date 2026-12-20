@@ -62,6 +62,11 @@ export type UpdateSettingsRequest = z.infer<typeof UpdateSettingsRequestSchema>;
 
 export const UserSettingsSchema = z.strictObject({
   ...UpdateSettingsRequestSchema.shape,
+  // Structural check only: server responses may carry a canonical workerd zone absent from a non-V8 browser's Intl set.
+  timezone: z
+    .string({ error: "Time zone is required." })
+    .min(1, "Time zone is required.")
+    .max(100, "Time zone is too long."),
   updatedAt: z.iso.datetime().nullable(),
 });
 export type UserSettings = z.infer<typeof UserSettingsSchema>;

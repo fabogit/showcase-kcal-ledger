@@ -7,19 +7,15 @@ import { SettingsView } from "./views/SettingsView.tsx";
 type SessionState = "loading" | "login" | "owner";
 type TabKey = "diary" | "foods" | "settings";
 
-const TAB_LABELS: Record<TabKey, { title: string; summary: string }> = {
-  diary: {
-    title: "Diary",
-    summary: "Daily summary, meal slots, and hydration tracking arrive in Milestone M2.",
-  },
-  foods: {
-    title: "Saved Foods",
-    summary: "Reusable personal food templates and portion scaling arrive in Milestone M3.",
-  },
-  settings: {
-    title: "Settings",
-    summary: "Daily targets, local IANA time zone, and estimation mode arrive in Issue #3.",
-  },
+const TAB_TITLES: Record<TabKey, string> = {
+  diary: "Diary",
+  foods: "Saved Foods",
+  settings: "Settings",
+};
+
+const PLACEHOLDER_SUMMARIES: Record<Exclude<TabKey, "settings">, string> = {
+  diary: "Daily summary, meal slots, and hydration tracking arrive in Milestone M2.",
+  foods: "Reusable personal food templates and portion scaling arrive in Milestone M3.",
 };
 
 function readInitialTheme(): "light" | "dark" {
@@ -159,8 +155,6 @@ export function App() {
     );
   }
 
-  const activePanel = TAB_LABELS[activeTab];
-
   return (
     <div className="app-shell">
       <header className="app-header">
@@ -208,9 +202,9 @@ export function App() {
         ) : (
           <section className="m3-card stack-sm" aria-labelledby="active-tab-heading">
             <h2 id="active-tab-heading" className="section-title">
-              {activePanel.title}
+              {TAB_TITLES[activeTab]}
             </h2>
-            <p className="muted-text">{activePanel.summary}</p>
+            <p className="muted-text">{PLACEHOLDER_SUMMARIES[activeTab]}</p>
           </section>
         )}
       </main>
@@ -224,7 +218,7 @@ export function App() {
             aria-current={activeTab === tab ? "page" : undefined}
             onClick={() => setActiveTab(tab)}
           >
-            {TAB_LABELS[tab].title}
+            {TAB_TITLES[tab]}
           </button>
         ))}
       </nav>

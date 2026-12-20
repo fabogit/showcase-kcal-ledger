@@ -110,4 +110,46 @@ describe("ApiError and ApiRepository seam", () => {
       retryAfterSeconds: 45,
     });
   });
+
+  it("accepts server-persisted time zones absent from local Intl.supportedValuesOf on GET and PUT while rejecting invalid timezone shapes", async () => {
+    const crossEngineResponse = {
+      dailyKcalTarget: 2100,
+      dailyProteinTargetG: 155,
+      dailyCarbsTargetG: 225,
+      dailyFatTargetG: 70,
+      dailyWaterTargetMl: 2000,
+      timezone: "Europe/Kyiv",
+      defaultEstimationMode: "hybrid" as const,
+      updatedAt: "2026-12-20T14:30:00.000Z",
+    };
+
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(jsonResponse(crossEngineResponse, 200))
+      .mockResolvedValueOnce(
+        jsonResponse({ ...crossEngineResponse, timezone: "Custom/PersistedZone" }, 200),
+      )
+      .mockResolvedValueOnce(jsonResponse({ ...crossEngineResponse, timezone: "" }, 200))
+      .mockResolvedValueOnce(jsonResponse({ ...crossEngineResponse, timezone: 42 }, 200))
+      .mockResolvedValueOnce(
+        jsonResponse({ ...crossEngineResponse, timezone: "a".repeat(101) }, 200),
+      );
+
+    const repository = new ApiRepository();
+    await expect(repository.getSettings()).resolves.toEqual(crossEngineResponse);
+    await expect(
+      repository.updateSettings({
+        dailyKcalTarget: 2100,
+        dailyProteinTargetG: 155,
+        dailyCarbsTargetG: 225,
+        dailyFatTargetG: 70,
+        dailyWaterTargetMl: 2000,
+        timezone: "Custom/PersistedZone",
+        defaultEstimationMode: "hybrid",
+      }),
+    ).resolves.toEqual({ ...crossEngineResponse, timezone: "Custom/PersistedZone" });
+
+    await expect(repository.getSettings()).rejects.toBeInstanceOf(ApiError);
+    await expect(repository.getSettings()).rejects.toBeInstanceOf(ApiError);
+    await expect(repository.getSettings()).rejects.toBeInstanceOf(ApiError);
+  });
 });

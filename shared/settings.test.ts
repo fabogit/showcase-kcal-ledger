@@ -9,6 +9,7 @@ import {
 import {
   getSupportedTimeZones,
   groupTimeZonesByRegion,
+  isMappedCanonicalTimeZone,
   isValidIanaTimeZone,
   normalizeBrowserTimeZone,
 } from "./timezone.ts";
@@ -44,14 +45,22 @@ describe("shared timezone helpers", () => {
     expect(zones).toContain("America/New_York");
   });
 
-  it("normalizes modern browser IANA aliases before canonical validation", () => {
+  it("normalizes modern browser IANA aliases directly and ignores prototype keys", () => {
     expect(normalizeBrowserTimeZone("Etc/UTC")).toBe("UTC");
     expect(normalizeBrowserTimeZone("Europe/Kyiv")).toBe("Europe/Kiev");
     expect(normalizeBrowserTimeZone("Asia/Kolkata")).toBe("Asia/Calcutta");
     expect(normalizeBrowserTimeZone("UTC")).toBe("UTC");
     expect(normalizeBrowserTimeZone("Europe/Rome")).toBe("Europe/Rome");
+    expect(normalizeBrowserTimeZone("toString")).toBeNull();
+    expect(normalizeBrowserTimeZone("constructor")).toBeNull();
     expect(normalizeBrowserTimeZone("Invalid/Zone")).toBeNull();
     expect(normalizeBrowserTimeZone("")).toBeNull();
+
+    expect(isMappedCanonicalTimeZone("UTC")).toBe(true);
+    expect(isMappedCanonicalTimeZone("Europe/Kiev")).toBe(true);
+    expect(isMappedCanonicalTimeZone("Asia/Calcutta")).toBe(true);
+    expect(isMappedCanonicalTimeZone("Europe/Kyiv")).toBe(false);
+    expect(isMappedCanonicalTimeZone("Mars/Olympus")).toBe(false);
   });
 
   it("groups zones by region with UTC first and preserves extra persisted zones", () => {
@@ -147,7 +156,7 @@ describe("shared settings Zod v4 schemas", () => {
     }
   });
 
-  it("validates UserSettings with null or ISO-8601 UTC updatedAt and neutral defaults", () => {
+  it("validates UserSettings structurally for cross-engine timezones while keeping UpdateSettingsRequestSchema strict", () => {
     expect(DEFAULT_USER_SETTINGS.timezone).toBe("UTC");
     expect(DEFAULT_USER_SETTINGS.updatedAt).toBeNull();
     expect(UserSettingsSchema.safeParse(DEFAULT_USER_SETTINGS).success).toBe(true);
@@ -160,7 +169,61 @@ describe("shared settings Zod v4 schemas", () => {
     expect(
       UserSettingsSchema.safeParse({
         ...validPayload,
+        timezone: "Europe/Kyiv",
+        updatedAt: "2026-12-20T12:34:56.789Z",
+      }).success,
+    ).toBe(true);
+    expect(
+      UserSettingsSchema.safeParse({
+        ...validPayload,
+        timezone: "Custom/PersistedZone",
+        updatedAt: "2026-12-20T12:34:56.789Z",
+      }).success,
+    ).toBe(true);
+    expect(
+      UpdateSettingsRequestSchema.safeParse({
+        ...validPayload,
+        timezone: "Europe/Kyiv",
+      }).success,
+    ).toBe(false);
+    expect(
+      UpdateSettingsRequestSchema.safeParse({
+        ...validPayload,
+        timezone: "Custom/PersistedZone",
+      }).success,
+    ).toBe(false);
+    expect(
+      UserSettingsSchema.safeParse({
+        ...validPayload,
+        timezone: "",
+        updatedAt: null,
+      }).success,
+    ).toBe(false);
+    expect(
+      UserSettingsSchema.safeParse({
+        ...validPayload,
+        timezone: 123,
+        updatedAt: null,
+      }).success,
+    ).toBe(false);
+    expect(
+      UserSettingsSchema.safeParse({
+        ...validPayload,
+        timezone: "a".repeat(101),
+        updatedAt: null,
+      }).success,
+    ).toBe(false);
+    expect(
+      UserSettingsSchema.safeParse({
+        ...validPayload,
         updatedAt: "not-a-date",
+      }).success,
+    ).toBe(false);
+    expect(
+      UserSettingsSchema.safeParse({
+        ...validPayload,
+        updatedAt: null,
+        extra: true,
       }).success,
     ).toBe(false);
   });

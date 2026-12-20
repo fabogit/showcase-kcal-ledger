@@ -1,6 +1,20 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+
+const { simulatedUnsupportedZones } = vi.hoisted(() => ({
+  simulatedUnsupportedZones: new Set<string>(),
+}));
+
+vi.mock("../../shared/timezone.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../shared/timezone.ts")>();
+  return {
+    ...actual,
+    isValidIanaTimeZone: (value: string) =>
+      !simulatedUnsupportedZones.has(value) && actual.isValidIanaTimeZone(value),
+  };
+});
+
 import {
   DEFAULT_USER_SETTINGS,
   type UpdateSettingsRequest,
@@ -9,6 +23,25 @@ import {
 import { ApiError } from "../data/apiError.ts";
 import type { DataRepository } from "../data/repository.ts";
 import { SettingsView } from "./SettingsView.tsx";
+
+function mockBrowserTimeZone(timeZone: string): void {
+  const originalDateTimeFormat = Intl.DateTimeFormat;
+  vi.spyOn(Intl, "DateTimeFormat").mockImplementation(function DateTimeFormatStub(
+    ...args: ConstructorParameters<typeof Intl.DateTimeFormat>
+  ) {
+    const instance = new originalDateTimeFormat(...args);
+    if (args.length === 0) {
+      const resolved = instance.resolvedOptions();
+      const stub = Object.create(instance) as Intl.DateTimeFormat;
+      stub.resolvedOptions = () => ({
+        ...resolved,
+        timeZone,
+      });
+      return stub;
+    }
+    return instance;
+  } as typeof Intl.DateTimeFormat);
+}
 
 function createStubRepository(overrides: Partial<DataRepository> = {}): DataRepository {
   return {
@@ -32,6 +65,7 @@ function noopLogout(): Promise<void> {
 
 describe("SettingsView seam", () => {
   afterEach(() => {
+    simulatedUnsupportedZones.clear();
     vi.restoreAllMocks();
   });
 
@@ -196,22 +230,7 @@ describe("SettingsView seam", () => {
       }),
     });
 
-    const originalDateTimeFormat = Intl.DateTimeFormat;
-    vi.spyOn(Intl, "DateTimeFormat").mockImplementation(function DateTimeFormatStub(
-      ...args: ConstructorParameters<typeof Intl.DateTimeFormat>
-    ) {
-      const instance = new originalDateTimeFormat(...args);
-      if (args.length === 0) {
-        const resolved = instance.resolvedOptions();
-        const stub = Object.create(instance) as Intl.DateTimeFormat;
-        stub.resolvedOptions = () => ({
-          ...resolved,
-          timeZone: "Europe/Kyiv",
-        });
-        return stub;
-      }
-      return instance;
-    } as typeof Intl.DateTimeFormat);
+    mockBrowserTimeZone("Europe/Kyiv");
 
     render(<SettingsView repository={repository} loggingOut={false} onLogout={noopLogout} />);
 
@@ -236,8 +255,72 @@ describe("SettingsView seam", () => {
     await user.type(filterInput, "New York");
     expect(within(tzSelect).getByRole("option", { name: "America/New_York" })).toBeInTheDocument();
 
+    await user.clear(filterInput);
+    await user.type(filterInput, "zzzzz");
+    expect(
+      screen.getByText(/No matching time zones\. Showing current selection\./i),
+    ).toBeInTheDocument();
+
     await user.click(screen.getByRole("button", { name: "Use browser time zone" }));
     expect(tzSelect).toHaveValue("Europe/Kiev");
+    expect(screen.getByRole("status")).toHaveTextContent(/Europe\/Kyiv.*Europe\/Kiev/i);
+
+    await user.type(filterInput, "Rome");
+    expect(
+      within(tzSelect).queryByRole("option", { name: "Custom/PersistedZone" }),
+    ).not.toBeInTheDocument();
+    expect(within(tzSelect).getByRole("option", { name: "Europe/Kiev" })).toBeInTheDocument();
+  });
+
+  it("submits mapped canonical aliases even when omitted from a non-V8 browser ICU set", async () => {
+    const user = userEvent.setup();
+    simulatedUnsupportedZones.add("Europe/Kiev");
+    mockBrowserTimeZone("Europe/Kyiv");
+
+    const updateSettings = vi
+      .fn<(input: UpdateSettingsRequest) => Promise<UserSettings>>()
+      .mockImplementation(async (input) => ({
+        ...input,
+        updatedAt: "2026-12-20T17:00:00.000Z",
+      }));
+    const repository = createStubRepository({ updateSettings });
+
+    render(<SettingsView repository={repository} loggingOut={false} onLogout={noopLogout} />);
+
+    const tzSelect = (await screen.findByLabelText("Time zone")) as HTMLSelectElement;
+    await user.click(screen.getByRole("button", { name: "Use browser time zone" }));
+    expect(tzSelect).toHaveValue("Europe/Kiev");
+
+    await user.click(screen.getByRole("button", { name: "Save targets" }));
+    expect(updateSettings).toHaveBeenCalledWith(
+      expect.objectContaining({
+        timezone: "Europe/Kiev",
+      }),
+    );
+    expect(await screen.findByRole("status")).toHaveTextContent(/Daily targets saved/i);
+  });
+
+  it("leaves selected time zone unchanged and announces notice for unsupported browser time zones", async () => {
+    const user = userEvent.setup();
+    mockBrowserTimeZone("Mars/Olympus");
+    const repository = createStubRepository({
+      getSettings: vi.fn<() => Promise<UserSettings>>().mockResolvedValue({
+        ...DEFAULT_USER_SETTINGS,
+        timezone: "Europe/Rome",
+        updatedAt: "2026-12-20T12:00:00.000Z",
+      }),
+    });
+
+    render(<SettingsView repository={repository} loggingOut={false} onLogout={noopLogout} />);
+
+    const tzSelect = (await screen.findByLabelText("Time zone")) as HTMLSelectElement;
+    expect(tzSelect).toHaveValue("Europe/Rome");
+
+    await user.click(screen.getByRole("button", { name: "Use browser time zone" }));
+    expect(tzSelect).toHaveValue("Europe/Rome");
+    expect(screen.getByRole("status")).toHaveTextContent(
+      /Mars\/Olympus.*not in the supported canonical list/i,
+    );
   });
 
   it("invokes onUnauthorized on 401 and wires shared logout state to 'Log out of Owner session'", async () => {
