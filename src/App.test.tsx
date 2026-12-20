@@ -68,6 +68,18 @@ describe("App authentication and shell seam", () => {
       if (url.endsWith("/api/auth/logout")) {
         return jsonResponse({ ok: true });
       }
+      if (url.endsWith("/api/settings")) {
+        return jsonResponse({
+          dailyKcalTarget: 2000,
+          dailyProteinTargetG: 150,
+          dailyCarbsTargetG: 220,
+          dailyFatTargetG: 70,
+          dailyWaterTargetMl: 2000,
+          timezone: "UTC",
+          defaultEstimationMode: "hybrid",
+          updatedAt: null,
+        });
+      }
       return jsonResponse({ error: "Not found" }, 404);
     });
 
@@ -88,7 +100,7 @@ describe("App authentication and shell seam", () => {
     expect(screen.getByRole("heading", { name: "Saved Foods" })).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Settings" }));
-    expect(screen.getByRole("heading", { name: "Settings" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Daily Targets" })).toBeInTheDocument();
 
     const themeButton = screen.getByRole("button", { name: /Switch to dark theme/i });
     await user.click(themeButton);
@@ -131,5 +143,143 @@ describe("App authentication and shell seam", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent(/Unable to clear server session/i);
     expect(screen.getByText("Owner")).toBeInTheDocument();
+  });
+
+  it("persists updated Daily Targets across reload and logs out from Settings with shared disabled state", async () => {
+    const user = userEvent.setup();
+    let storedSettings = {
+      dailyKcalTarget: 2000,
+      dailyProteinTargetG: 150,
+      dailyCarbsTargetG: 220,
+      dailyFatTargetG: 70,
+      dailyWaterTargetMl: 2000,
+      timezone: "UTC",
+      defaultEstimationMode: "hybrid" as "hybrid" | "ai_only" | "manual",
+      updatedAt: null as string | null,
+    };
+
+    let resolveLogout!: (res: Response) => void;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url =
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/api/auth/me")) {
+        return jsonResponse({ authenticated: true, mode: "owner", configured: true });
+      }
+      if (url.endsWith("/api/settings") && (!init?.method || init.method === "GET")) {
+        return jsonResponse(storedSettings);
+      }
+      if (url.endsWith("/api/settings") && init?.method === "PUT") {
+        const rawBody = typeof init.body === "string" ? init.body : "";
+        const body = JSON.parse(rawBody) as typeof storedSettings;
+        storedSettings = { ...body, updatedAt: "2026-12-20T16:10:00.000Z" };
+        return jsonResponse(storedSettings);
+      }
+      if (url.endsWith("/api/auth/logout")) {
+        return new Promise<Response>((resolve) => {
+          resolveLogout = resolve;
+        });
+      }
+      return jsonResponse({ error: "Not found" }, 404);
+    });
+
+    const firstRender = render(<App />);
+    expect(await screen.findByText("Owner")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+
+    const kcalInput = await screen.findByLabelText(/Daily calories/i);
+    await user.clear(kcalInput);
+    await user.type(kcalInput, "2350");
+    await user.selectOptions(screen.getByLabelText("Time zone"), "Europe/Rome");
+    await user.click(screen.getByRole("radio", { name: /AI only/i }));
+    await user.click(screen.getByRole("button", { name: "Save targets" }));
+
+    expect(await screen.findByRole("status")).toHaveTextContent(/Daily targets saved/i);
+    firstRender.unmount();
+
+    // Simulate reload
+    render(<App />);
+    expect(await screen.findByText("Owner")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+
+    expect(await screen.findByLabelText(/Daily calories/i)).toHaveValue("2350");
+    expect(screen.getByLabelText("Time zone")).toHaveValue("Europe/Rome");
+    expect(screen.getByRole("radio", { name: /AI only/i })).toBeChecked();
+
+    await user.click(screen.getByRole("button", { name: "Log out of Owner session" }));
+    const disabledLogoutButtons = screen.getAllByRole("button", { name: "Logging out..." });
+    expect(disabledLogoutButtons).toHaveLength(2);
+    for (const btn of disabledLogoutButtons) {
+      expect(btn).toBeDisabled();
+    }
+
+    resolveLogout(jsonResponse({ ok: true }));
+    expect(await screen.findByRole("button", { name: "Unlock ledger" })).toBeInTheDocument();
+  });
+
+  it("transitions to LoginView with enabled form and sessionNotice on mid-session 401 and clears notice on re-login", async () => {
+    const user = userEvent.setup();
+    let settingsAuthorized = false;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url =
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/api/auth/me")) {
+        return jsonResponse({ authenticated: true, mode: "owner", configured: true });
+      }
+      if (url.endsWith("/api/auth/login")) {
+        settingsAuthorized = true;
+        return jsonResponse({ authenticated: true, mode: "owner" });
+      }
+      if (url.endsWith("/api/settings")) {
+        if (!settingsAuthorized) {
+          return jsonResponse({ error: "Unauthorized" }, 401);
+        }
+        return jsonResponse({
+          dailyKcalTarget: 2000,
+          dailyProteinTargetG: 150,
+          dailyCarbsTargetG: 220,
+          dailyFatTargetG: 70,
+          dailyWaterTargetMl: 2000,
+          timezone: "UTC",
+          defaultEstimationMode: "hybrid",
+          updatedAt: null,
+        });
+      }
+      return jsonResponse({ error: "Not found" }, 404);
+    });
+
+    render(<App />);
+    expect(await screen.findByText("Owner")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+
+    expect(await screen.findByRole("status")).toHaveTextContent(/Your Owner session expired/i);
+    const passphraseInput = screen.getByLabelText("Owner passphrase");
+    expect(passphraseInput).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Unlock ledger" })).toBeEnabled();
+
+    await user.type(passphraseInput, "correct-horse-battery-staple-99");
+    await user.click(screen.getByRole("button", { name: "Unlock ledger" }));
+
+    expect(await screen.findByText("Owner")).toBeInTheDocument();
+    expect(screen.queryByText(/Your Owner session expired/i)).not.toBeInTheDocument();
+  });
+
+  it("does not write themePreference to localStorage on initial mount and persists only on explicit toggle", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      jsonResponse({ authenticated: true, mode: "owner", configured: true }),
+    );
+
+    render(<App />);
+    expect(await screen.findByText("Owner")).toBeInTheDocument();
+    expect(localStorage.getItem("themePreference")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: /Switch to dark theme/i }));
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
+    expect(localStorage.getItem("themePreference")).toBe("dark");
+
+    await user.click(screen.getByRole("button", { name: /Switch to light theme/i }));
+    expect(document.documentElement.classList.contains("light")).toBe(true);
+    expect(localStorage.getItem("themePreference")).toBe("light");
   });
 });

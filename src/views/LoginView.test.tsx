@@ -78,4 +78,18 @@ describe("LoginView seam", () => {
     await user.click(submit);
     expect(screen.getByRole("alert")).toHaveTextContent(/\b1 second\b/i);
   });
+
+  it("renders sessionNotice as an informational warning without disabling the unlock form", () => {
+    render(
+      <LoginView
+        configured={true}
+        sessionNotice="Your Owner session expired. Sign in again to continue."
+        onLogin={vi.fn<(passphrase: string) => Promise<void>>()}
+      />,
+    );
+
+    expect(screen.getByRole("status")).toHaveTextContent(/Your Owner session expired/i);
+    expect(screen.getByLabelText("Owner passphrase")).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Unlock ledger" })).toBeEnabled();
+  });
 });

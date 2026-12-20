@@ -4,6 +4,7 @@ import { AuthApiError } from "../data/authClient.ts";
 export interface LoginViewProps {
   configured: boolean;
   statusError?: string | null;
+  sessionNotice?: string | null;
   onRetryStatus?: () => void;
   onLogin: (passphrase: string) => Promise<void>;
 }
@@ -25,6 +26,7 @@ function formatLoginError(error: unknown): string {
 export function LoginView({
   configured,
   statusError = null,
+  sessionNotice = null,
   onRetryStatus,
   onLogin,
 }: LoginViewProps) {
@@ -86,6 +88,8 @@ export function LoginView({
             and <code>SESSION_SECRET</code> via <code>node scripts/hash-passphrase.mjs</code> before
             signing in.
           </div>
+        ) : sessionNotice ? (
+          <output className="m3-banner-warning">{sessionNotice}</output>
         ) : null}
 
         <form

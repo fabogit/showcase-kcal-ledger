@@ -1,23 +1,21 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { ApiRepository } from "./data/apiRepository.ts";
 import { fetchAuthStatus, loginOwner, logoutOwner } from "./data/authClient.ts";
 import { LoginView } from "./views/LoginView.tsx";
+import { SettingsView } from "./views/SettingsView.tsx";
 
 type SessionState = "loading" | "login" | "owner";
 type TabKey = "diary" | "foods" | "settings";
 
-const TAB_LABELS: Record<TabKey, { title: string; summary: string }> = {
-  diary: {
-    title: "Diary",
-    summary: "Daily summary, meal slots, and hydration tracking arrive in Milestone M2.",
-  },
-  foods: {
-    title: "Saved Foods",
-    summary: "Reusable personal food templates and portion scaling arrive in Milestone M3.",
-  },
-  settings: {
-    title: "Settings",
-    summary: "Daily targets, local IANA time zone, and estimation mode arrive in Issue #3.",
-  },
+const TAB_TITLES: Record<TabKey, string> = {
+  diary: "Diary",
+  foods: "Saved Foods",
+  settings: "Settings",
+};
+
+const PLACEHOLDER_SUMMARIES: Record<Exclude<TabKey, "settings">, string> = {
+  diary: "Daily summary, meal slots, and hydration tracking arrive in Milestone M2.",
+  foods: "Reusable personal food templates and portion scaling arrive in Milestone M3.",
 };
 
 function readInitialTheme(): "light" | "dark" {
@@ -27,11 +25,14 @@ function readInitialTheme(): "light" | "dark" {
   return "light";
 }
 
-function applyTheme(nextTheme: "light" | "dark"): void {
+function applyThemeToDom(nextTheme: "light" | "dark"): void {
   const root = document.documentElement;
   root.classList.remove("light", "dark");
   root.classList.add(nextTheme);
   root.style.colorScheme = nextTheme;
+}
+
+function persistThemePreference(nextTheme: "light" | "dark"): void {
   try {
     localStorage.setItem("themePreference", nextTheme);
   } catch {
@@ -39,15 +40,19 @@ function applyTheme(nextTheme: "light" | "dark"): void {
   }
 }
 
+const SESSION_EXPIRED_NOTICE = "Your Owner session expired. Sign in again to continue.";
+
 export function App() {
   const [sessionState, setSessionState] = useState<SessionState>("loading");
   const [serverConfigured, setServerConfigured] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
+  const [sessionNotice, setSessionNotice] = useState<string | null>(null);
   const [statusAttempt, setStatusAttempt] = useState(0);
   const [activeTab, setActiveTab] = useState<TabKey>("diary");
   const [theme, setTheme] = useState<"light" | "dark">(readInitialTheme);
   const [loggingOut, setLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState<string | null>(null);
+  const repository = useMemo(() => new ApiRepository(), []);
 
   useEffect(() => {
     let active = true;
@@ -58,7 +63,12 @@ export function App() {
         }
         setStatusError(null);
         setServerConfigured(status.configured);
-        setSessionState(status.authenticated ? "owner" : "login");
+        if (status.authenticated) {
+          setSessionNotice(null);
+          setSessionState("owner");
+        } else {
+          setSessionState("login");
+        }
       })
       .catch(() => {
         if (active) {
@@ -76,14 +86,24 @@ export function App() {
   const handleRetryStatus = useCallback(() => {
     setSessionState("loading");
     setStatusError(null);
+    setSessionNotice(null);
     setStatusAttempt((prev) => prev + 1);
   }, []);
 
   const handleLogin = useCallback(async (passphrase: string) => {
     await loginOwner(passphrase);
+    setSessionNotice(null);
     setLogoutError(null);
     setActiveTab("diary");
     setSessionState("owner");
+  }, []);
+
+  const handleUnauthorized = useCallback(() => {
+    setServerConfigured(true);
+    setStatusError(null);
+    setLogoutError(null);
+    setSessionNotice(SESSION_EXPIRED_NOTICE);
+    setSessionState("login");
   }, []);
 
   const handleLogout = useCallback(async () => {
@@ -94,6 +114,7 @@ export function App() {
     setLogoutError(null);
     try {
       await logoutOwner();
+      setSessionNotice(null);
       setSessionState("login");
     } catch {
       setLogoutError("Unable to clear server session. Check your connection and try again.");
@@ -103,12 +124,14 @@ export function App() {
   }, [loggingOut]);
 
   useEffect(() => {
-    applyTheme(theme);
+    applyThemeToDom(theme);
   }, [theme]);
 
   const handleToggleTheme = useCallback(() => {
-    setTheme((prev) => (prev === "dark" ? "light" : "dark"));
-  }, []);
+    const nextTheme = theme === "dark" ? "light" : "dark";
+    persistThemePreference(nextTheme);
+    setTheme(nextTheme);
+  }, [theme]);
 
   if (sessionState === "loading") {
     return (
@@ -125,13 +148,12 @@ export function App() {
       <LoginView
         configured={serverConfigured}
         statusError={statusError}
+        sessionNotice={sessionNotice}
         onRetryStatus={handleRetryStatus}
         onLogin={handleLogin}
       />
     );
   }
-
-  const activePanel = TAB_LABELS[activeTab];
 
   return (
     <div className="app-shell">
@@ -170,12 +192,21 @@ export function App() {
           </div>
         ) : null}
 
-        <section className="m3-card stack-sm" aria-labelledby="active-tab-heading">
-          <h2 id="active-tab-heading" className="section-title">
-            {activePanel.title}
-          </h2>
-          <p className="muted-text">{activePanel.summary}</p>
-        </section>
+        {activeTab === "settings" ? (
+          <SettingsView
+            repository={repository}
+            loggingOut={loggingOut}
+            onLogout={handleLogout}
+            onUnauthorized={handleUnauthorized}
+          />
+        ) : (
+          <section className="m3-card stack-sm" aria-labelledby="active-tab-heading">
+            <h2 id="active-tab-heading" className="section-title">
+              {TAB_TITLES[activeTab]}
+            </h2>
+            <p className="muted-text">{PLACEHOLDER_SUMMARIES[activeTab]}</p>
+          </section>
+        )}
       </main>
 
       <nav className="bottom-nav" aria-label="Primary navigation">
@@ -187,7 +218,7 @@ export function App() {
             aria-current={activeTab === tab ? "page" : undefined}
             onClick={() => setActiveTab(tab)}
           >
-            {TAB_LABELS[tab].title}
+            {TAB_TITLES[tab]}
           </button>
         ))}
       </nav>

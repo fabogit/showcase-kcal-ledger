@@ -1,0 +1,376 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+
+const { simulatedUnsupportedZones } = vi.hoisted(() => ({
+  simulatedUnsupportedZones: new Set<string>(),
+}));
+
+vi.mock("../../shared/timezone.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../shared/timezone.ts")>();
+  return {
+    ...actual,
+    isValidIanaTimeZone: (value: string) =>
+      !simulatedUnsupportedZones.has(value) && actual.isValidIanaTimeZone(value),
+  };
+});
+
+import {
+  DEFAULT_USER_SETTINGS,
+  type UpdateSettingsRequest,
+  type UserSettings,
+} from "../../shared/settings.ts";
+import { ApiError } from "../data/apiError.ts";
+import type { DataRepository } from "../data/repository.ts";
+import { SettingsView } from "./SettingsView.tsx";
+
+function mockBrowserTimeZone(timeZone: string): void {
+  const originalDateTimeFormat = Intl.DateTimeFormat;
+  vi.spyOn(Intl, "DateTimeFormat").mockImplementation(function DateTimeFormatStub(
+    ...args: ConstructorParameters<typeof Intl.DateTimeFormat>
+  ) {
+    const instance = new originalDateTimeFormat(...args);
+    if (args.length === 0) {
+      const resolved = instance.resolvedOptions();
+      const stub = Object.create(instance) as Intl.DateTimeFormat;
+      stub.resolvedOptions = () => ({
+        ...resolved,
+        timeZone,
+      });
+      return stub;
+    }
+    return instance;
+  } as typeof Intl.DateTimeFormat);
+}
+
+function createStubRepository(overrides: Partial<DataRepository> = {}): DataRepository {
+  return {
+    mode: "owner",
+    getSettings: vi.fn<() => Promise<UserSettings>>().mockResolvedValue({
+      ...DEFAULT_USER_SETTINGS,
+    }),
+    updateSettings: vi
+      .fn<(input: UpdateSettingsRequest) => Promise<UserSettings>>()
+      .mockImplementation(async (input) => ({
+        ...input,
+        updatedAt: "2026-12-20T15:30:00.000Z",
+      })),
+    ...overrides,
+  };
+}
+
+function noopLogout(): Promise<void> {
+  return Promise.resolve();
+}
+
+describe("SettingsView seam", () => {
+  afterEach(() => {
+    simulatedUnsupportedZones.clear();
+    vi.restoreAllMocks();
+  });
+
+  it("shows loading state then displays unsaved defaults notice when updatedAt is null", async () => {
+    let resolveFetch!: (value: UserSettings) => void;
+    const repository = createStubRepository({
+      getSettings: vi.fn<() => Promise<UserSettings>>(
+        () =>
+          new Promise((resolve) => {
+            resolveFetch = resolve;
+          }),
+      ),
+    });
+
+    render(<SettingsView repository={repository} loggingOut={false} onLogout={noopLogout} />);
+
+    expect(screen.getByText(/Loading Daily Targets/i)).toBeInTheDocument();
+
+    resolveFetch({ ...DEFAULT_USER_SETTINGS });
+
+    expect(await screen.findByText(/Using default targets \(not yet saved\)/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Daily calories/i)).toHaveValue("2000");
+    expect(screen.getByLabelText(/Protein target/i)).toHaveValue("150");
+    expect(screen.getByLabelText(/Carbs target/i)).toHaveValue("220");
+    expect(screen.getByLabelText(/Fat target/i)).toHaveValue("70");
+    expect(screen.getByLabelText(/Hydration target/i)).toHaveValue("2000");
+    expect(screen.getByLabelText("Time zone")).toHaveValue("UTC");
+    expect(screen.getByRole("radio", { name: /Hybrid/i })).toBeChecked();
+  });
+
+  it("shows recoverable load error with Retry and ignores stale responses after unmount", async () => {
+    const user = userEvent.setup();
+    const getSettings = vi
+      .fn<() => Promise<UserSettings>>()
+      .mockRejectedValueOnce(new TypeError("Network down"))
+      .mockResolvedValueOnce({
+        ...DEFAULT_USER_SETTINGS,
+        dailyKcalTarget: 2300,
+        timezone: "Europe/Rome",
+        updatedAt: "2026-12-20T12:00:00.000Z",
+      });
+    const repository = createStubRepository({ getSettings });
+
+    render(<SettingsView repository={repository} loggingOut={false} onLogout={noopLogout} />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Unable to load Daily Targets/i);
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+
+    expect(await screen.findByLabelText(/Daily calories/i)).toHaveValue("2300");
+    expect(screen.getByText(/Last saved:/i)).toBeInTheDocument();
+    expect(getSettings).toHaveBeenCalledTimes(2);
+
+    // Unmount while a fetch is still pending — should not call onUnauthorized or throw.
+    let rejectPending!: (error: unknown) => void;
+    const onUnauthorized = vi.fn<() => void>();
+    const pendingRepo = createStubRepository({
+      getSettings: vi.fn<() => Promise<UserSettings>>(
+        () =>
+          new Promise((_, reject) => {
+            rejectPending = reject;
+          }),
+      ),
+    });
+    const { unmount } = render(
+      <SettingsView
+        repository={pendingRepo}
+        loggingOut={false}
+        onLogout={noopLogout}
+        onUnauthorized={onUnauthorized}
+      />,
+    );
+    unmount();
+    rejectPending(new ApiError("Unauthorized", 401));
+    await Promise.resolve();
+    expect(onUnauthorized).not.toHaveBeenCalled();
+  });
+
+  it("enforces strict client validation without coercing empty strings to 0 and guides decimal dots", async () => {
+    const user = userEvent.setup();
+    const updateSettings = vi.fn<(input: UpdateSettingsRequest) => Promise<UserSettings>>();
+    const repository = createStubRepository({ updateSettings });
+
+    render(<SettingsView repository={repository} loggingOut={false} onLogout={noopLogout} />);
+
+    const kcalInput = await screen.findByLabelText(/Daily calories/i);
+    const proteinInput = screen.getByLabelText(/Protein target/i);
+    const waterInput = screen.getByLabelText(/Hydration target/i);
+
+    await user.clear(kcalInput);
+    await user.clear(proteinInput);
+    await user.type(proteinInput, "150,5");
+    await user.clear(waterInput);
+    await user.type(waterInput, "1500.5");
+
+    await user.click(screen.getByRole("button", { name: "Save targets" }));
+
+    expect(updateSettings).not.toHaveBeenCalled();
+    expect(kcalInput).toHaveAttribute("aria-invalid", "true");
+    expect(proteinInput).toHaveAttribute("aria-invalid", "true");
+    expect(waterInput).toHaveAttribute("aria-invalid", "true");
+
+    const proteinErrorId = proteinInput.getAttribute("aria-describedby") ?? "";
+    expect(document.getElementById(proteinErrorId)).toHaveTextContent(/dot for decimals/i);
+    const kcalErrorId = kcalInput.getAttribute("aria-describedby") ?? "";
+    expect(document.getElementById(kcalErrorId)).toHaveTextContent(/Daily calories is required/i);
+    const waterErrorId = waterInput.getAttribute("aria-describedby") ?? "";
+    expect(document.getElementById(waterErrorId)).toHaveTextContent(/whole number/i);
+  });
+
+  it("maps server 400 fieldErrors, preserves typed inputs on failure, confirms save, and clears notice on edit", async () => {
+    const user = userEvent.setup();
+    const updateSettings = vi
+      .fn<(input: UpdateSettingsRequest) => Promise<UserSettings>>()
+      .mockRejectedValueOnce(
+        new ApiError("Enter a valid canonical IANA time zone.", 400, undefined, {
+          timezone: "Enter a valid canonical IANA time zone.",
+        }),
+      )
+      .mockRejectedValueOnce(new TypeError("Offline"))
+      .mockImplementationOnce(async (input) => ({
+        ...input,
+        updatedAt: "2026-12-20T16:00:00.000Z",
+      }));
+
+    const repository = createStubRepository({ updateSettings });
+    render(<SettingsView repository={repository} loggingOut={false} onLogout={noopLogout} />);
+
+    const kcalInput = await screen.findByLabelText(/Daily calories/i);
+    await user.clear(kcalInput);
+    await user.type(kcalInput, "2400");
+    await user.click(screen.getByRole("radio", { name: /^Manual\b/i }));
+
+    // 1st submit: server 400 fieldError
+    await user.click(screen.getByRole("button", { name: "Save targets" }));
+    const tzSelect = screen.getByLabelText("Time zone");
+    expect(tzSelect).toHaveAttribute("aria-invalid", "true");
+    expect(kcalInput).toHaveValue("2400");
+
+    // 2nd submit: network failure preserves inputs
+    await user.click(screen.getByRole("button", { name: "Save targets" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Unable to save Daily Targets/i);
+    expect(kcalInput).toHaveValue("2400");
+
+    // 3rd submit: succeeds
+    await user.click(screen.getByRole("button", { name: "Save targets" }));
+    expect(await screen.findByRole("status")).toHaveTextContent(/Daily targets saved/i);
+    expect(screen.getByText(/Last saved:/i)).toBeInTheDocument();
+
+    // Editing any field clears confirmation notice
+    await user.clear(kcalInput);
+    await user.type(kcalInput, "2500");
+    expect(screen.queryByText(/Daily targets saved/i)).not.toBeInTheDocument();
+  });
+
+  it("filters grouped time zone options, keeps unsupported persisted zones selectable, and normalizes browser aliases", async () => {
+    const user = userEvent.setup();
+    const repository = createStubRepository({
+      getSettings: vi.fn<() => Promise<UserSettings>>().mockResolvedValue({
+        ...DEFAULT_USER_SETTINGS,
+        timezone: "Custom/PersistedZone",
+        updatedAt: "2026-12-20T12:00:00.000Z",
+      }),
+    });
+
+    mockBrowserTimeZone("Europe/Kyiv");
+
+    render(<SettingsView repository={repository} loggingOut={false} onLogout={noopLogout} />);
+
+    const tzSelect = (await screen.findByLabelText("Time zone")) as HTMLSelectElement;
+    expect(tzSelect).toHaveValue("Custom/PersistedZone");
+    expect(
+      within(tzSelect).getByRole("option", { name: "Custom/PersistedZone" }),
+    ).toBeInTheDocument();
+    expect(tzSelect.querySelectorAll("optgroup").length).toBeGreaterThan(1);
+
+    const filterInput = screen.getByLabelText(/Filter time zones/i);
+    await user.type(filterInput, "Rome");
+    expect(within(tzSelect).getByRole("option", { name: "Europe/Rome" })).toBeInTheDocument();
+    expect(
+      within(tzSelect).getByRole("option", { name: "Custom/PersistedZone" }),
+    ).toBeInTheDocument();
+    expect(
+      within(tzSelect).queryByRole("option", { name: "America/New_York" }),
+    ).not.toBeInTheDocument();
+
+    await user.clear(filterInput);
+    await user.type(filterInput, "New York");
+    expect(within(tzSelect).getByRole("option", { name: "America/New_York" })).toBeInTheDocument();
+
+    await user.clear(filterInput);
+    await user.type(filterInput, "zzzzz");
+    expect(
+      screen.getByText(/No matching time zones\. Showing current selection\./i),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Use browser time zone" }));
+    expect(tzSelect).toHaveValue("Europe/Kiev");
+    expect(screen.getByRole("status")).toHaveTextContent(/Europe\/Kyiv.*Europe\/Kiev/i);
+
+    await user.type(filterInput, "Rome");
+    expect(
+      within(tzSelect).queryByRole("option", { name: "Custom/PersistedZone" }),
+    ).not.toBeInTheDocument();
+    expect(within(tzSelect).getByRole("option", { name: "Europe/Kiev" })).toBeInTheDocument();
+  });
+
+  it("submits mapped canonical aliases even when omitted from a non-V8 browser ICU set", async () => {
+    const user = userEvent.setup();
+    simulatedUnsupportedZones.add("Europe/Kiev");
+    mockBrowserTimeZone("Europe/Kyiv");
+
+    const updateSettings = vi
+      .fn<(input: UpdateSettingsRequest) => Promise<UserSettings>>()
+      .mockImplementation(async (input) => ({
+        ...input,
+        updatedAt: "2026-12-20T17:00:00.000Z",
+      }));
+    const repository = createStubRepository({ updateSettings });
+
+    render(<SettingsView repository={repository} loggingOut={false} onLogout={noopLogout} />);
+
+    const tzSelect = (await screen.findByLabelText("Time zone")) as HTMLSelectElement;
+    await user.click(screen.getByRole("button", { name: "Use browser time zone" }));
+    expect(tzSelect).toHaveValue("Europe/Kiev");
+
+    await user.click(screen.getByRole("button", { name: "Save targets" }));
+    expect(updateSettings).toHaveBeenCalledWith(
+      expect.objectContaining({
+        timezone: "Europe/Kiev",
+      }),
+    );
+    expect(await screen.findByRole("status")).toHaveTextContent(/Daily targets saved/i);
+  });
+
+  it("leaves selected time zone unchanged and announces notice for unsupported browser time zones", async () => {
+    const user = userEvent.setup();
+    mockBrowserTimeZone("Mars/Olympus");
+    const repository = createStubRepository({
+      getSettings: vi.fn<() => Promise<UserSettings>>().mockResolvedValue({
+        ...DEFAULT_USER_SETTINGS,
+        timezone: "Europe/Rome",
+        updatedAt: "2026-12-20T12:00:00.000Z",
+      }),
+    });
+
+    render(<SettingsView repository={repository} loggingOut={false} onLogout={noopLogout} />);
+
+    const tzSelect = (await screen.findByLabelText("Time zone")) as HTMLSelectElement;
+    expect(tzSelect).toHaveValue("Europe/Rome");
+
+    await user.click(screen.getByRole("button", { name: "Use browser time zone" }));
+    expect(tzSelect).toHaveValue("Europe/Rome");
+    expect(screen.getByRole("status")).toHaveTextContent(
+      /Mars\/Olympus.*not in the supported canonical list/i,
+    );
+  });
+
+  it("invokes onUnauthorized on 401 and wires shared logout state to 'Log out of Owner session'", async () => {
+    const user = userEvent.setup();
+    const onUnauthorized = vi.fn<() => void>();
+    const onLogout = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+
+    const unauthRepo = createStubRepository({
+      getSettings: vi
+        .fn<() => Promise<UserSettings>>()
+        .mockRejectedValue(new ApiError("Unauthorized", 401)),
+    });
+
+    const { unmount } = render(
+      <SettingsView
+        repository={unauthRepo}
+        loggingOut={false}
+        onLogout={onLogout}
+        onUnauthorized={onUnauthorized}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(onUnauthorized).toHaveBeenCalledTimes(1);
+    });
+    unmount();
+
+    const okRepo = createStubRepository();
+    const { rerender } = render(
+      <SettingsView
+        repository={okRepo}
+        loggingOut={false}
+        onLogout={onLogout}
+        onUnauthorized={onUnauthorized}
+      />,
+    );
+
+    const logoutButton = await screen.findByRole("button", { name: "Log out of Owner session" });
+    expect(logoutButton).toBeEnabled();
+    await user.click(logoutButton);
+    expect(onLogout).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <SettingsView
+        repository={okRepo}
+        loggingOut={true}
+        onLogout={onLogout}
+        onUnauthorized={onUnauthorized}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Logging out..." })).toBeDisabled();
+  });
+});
