@@ -14,6 +14,7 @@ import {
   type MealSlot,
   type MealSource,
 } from "../../shared/diary.ts";
+import { compareHydrationEntries, type HydrationEntry } from "../../shared/hydration.ts";
 import {
   checkMacroCalorieConsistency,
   computeDailySummary,
@@ -26,6 +27,7 @@ import {
 } from "../../shared/nutrition.ts";
 import { ApiError } from "../data/apiError.ts";
 import type { DataRepository } from "../data/repository.ts";
+import { HydrationCard, type FailedQuickAddState } from "./HydrationCard.tsx";
 import {
   MealForm,
   createEmptyMealForm,
@@ -93,6 +95,28 @@ function upsertMealInList(meals: MealEntry[], nextMeal: MealEntry): MealEntry[] 
     : [...meals, nextMeal];
 }
 
+function rebuildSnapshotWithHydration(
+  snapshot: DailySnapshot,
+  nextHydration: HydrationEntry[],
+): DailySnapshot {
+  const sortedHydration = [...nextHydration].sort(compareHydrationEntries);
+  return {
+    ...snapshot,
+    hydration: sortedHydration,
+    summary: computeDailySummary(snapshot.date, snapshot.meals, sortedHydration, snapshot.settings),
+  };
+}
+
+function upsertHydrationInList(
+  entries: HydrationEntry[],
+  nextEntry: HydrationEntry,
+): HydrationEntry[] {
+  const exists = entries.some((entry) => entry.id === nextEntry.id);
+  return exists
+    ? entries.map((entry) => (entry.id === nextEntry.id ? nextEntry : entry))
+    : [...entries, nextEntry];
+}
+
 interface MacroProgressTileProps {
   label: string;
   value: number;
@@ -157,7 +181,20 @@ export function DiaryView({ repository, onUnauthorized }: DiaryViewProps) {
   const [deletingMealId, setDeletingMealId] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<{ mealId: string; message: string } | null>(null);
 
+  const [quickAddPendingAmount, setQuickAddPendingAmount] = useState<number | null>(null);
+  const [failedQuickAdd, setFailedQuickAdd] = useState<FailedQuickAddState | null>(null);
+  const activeQuickAddTokenRef = useRef<number | null>(null);
+  const quickAddSeqRef = useRef(0);
+
   const requestSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     const seq = requestSeqRef.current + 1;
@@ -208,6 +245,7 @@ export function DiaryView({ repository, onUnauthorized }: DiaryViewProps) {
     setConfirmDeleteId(null);
     setDeletingMealId(null);
     setDeleteError(null);
+    setFailedQuickAdd(null);
     if (addOpen) {
       setAddOpen(false);
       pendingClientRequestIdRef.current = null;
@@ -549,6 +587,164 @@ export function DiaryView({ repository, onUnauthorized }: DiaryViewProps) {
     }
   }
 
+  async function executeQuickAdd(
+    amountMl: number,
+    entryDate: string,
+    clientRequestId: string,
+  ): Promise<void> {
+    if (activeQuickAddTokenRef.current !== null) {
+      return;
+    }
+
+    const token = quickAddSeqRef.current + 1;
+    quickAddSeqRef.current = token;
+    activeQuickAddTokenRef.current = token;
+    const originNavSeq = requestSeqRef.current;
+
+    setFailedQuickAdd(null);
+    setQuickAddPendingAmount(amountMl);
+    try {
+      const created = await repository.createHydration({
+        clientRequestId,
+        entryDate,
+        amountMl,
+        source: "quick_add",
+      });
+      if (!mountedRef.current) {
+        return;
+      }
+      setSnapshot((prev) => {
+        if (!prev || prev.date !== created.entryDate) {
+          return prev;
+        }
+        return rebuildSnapshotWithHydration(prev, upsertHydrationInList(prev.hydration, created));
+      });
+      if (requestSeqRef.current === originNavSeq) {
+        setStatusBanner(
+          created.entryDate === entryDate
+            ? { message: `Added ${created.amountMl} ml.` }
+            : {
+                message: `Saved ${created.amountMl} ml to ${created.entryDate}.`,
+                targetDate: created.entryDate,
+              },
+        );
+      }
+    } catch (error) {
+      if (!mountedRef.current) {
+        return;
+      }
+      if (error instanceof ApiError && error.status === 401 && onUnauthorized) {
+        onUnauthorized();
+        return;
+      }
+      if (requestSeqRef.current === originNavSeq) {
+        setFailedQuickAdd({ amountMl, entryDate, clientRequestId });
+      }
+    } finally {
+      if (activeQuickAddTokenRef.current === token) {
+        activeQuickAddTokenRef.current = null;
+      }
+      if (mountedRef.current) {
+        setQuickAddPendingAmount(null);
+      }
+    }
+  }
+
+  async function handleQuickAdd(amountMl: number): Promise<void> {
+    if (!snapshot) {
+      return;
+    }
+    await executeQuickAdd(amountMl, snapshot.date, crypto.randomUUID());
+  }
+
+  async function handleRetryQuickAdd(): Promise<void> {
+    if (!failedQuickAdd) {
+      return;
+    }
+    await executeQuickAdd(
+      failedQuickAdd.amountMl,
+      failedQuickAdd.entryDate,
+      failedQuickAdd.clientRequestId,
+    );
+  }
+
+  function handleHydrationCreated(
+    created: HydrationEntry,
+    originDate: string,
+    originNavSeq: number,
+  ): void {
+    setSnapshot((prev) => {
+      if (!prev || prev.date !== created.entryDate) {
+        return prev;
+      }
+      return rebuildSnapshotWithHydration(prev, upsertHydrationInList(prev.hydration, created));
+    });
+    if (requestSeqRef.current !== originNavSeq) {
+      return;
+    }
+    setStatusBanner(
+      created.entryDate === originDate
+        ? { message: `Added ${created.amountMl} ml.` }
+        : {
+            message: `Saved ${created.amountMl} ml to ${created.entryDate}.`,
+            targetDate: created.entryDate,
+          },
+    );
+  }
+
+  function handleHydrationUpdated(
+    updated: HydrationEntry,
+    originDate: string,
+    originNavSeq: number,
+  ): void {
+    setSnapshot((prev) => {
+      if (!prev) {
+        return prev;
+      }
+      if (prev.date === updated.entryDate) {
+        return rebuildSnapshotWithHydration(prev, upsertHydrationInList(prev.hydration, updated));
+      }
+      if (prev.date === originDate) {
+        return rebuildSnapshotWithHydration(
+          prev,
+          prev.hydration.filter((entry) => entry.id !== updated.id),
+        );
+      }
+      return prev;
+    });
+    if (requestSeqRef.current !== originNavSeq) {
+      return;
+    }
+    setStatusBanner(
+      updated.entryDate === originDate
+        ? { message: `Updated hydration entry to ${updated.amountMl} ml.` }
+        : {
+            message: `Moved hydration entry to ${updated.entryDate}.`,
+            targetDate: updated.entryDate,
+          },
+    );
+  }
+
+  function handleHydrationDeleted(
+    deleted: HydrationEntry,
+    originDate: string,
+    originNavSeq: number,
+  ): void {
+    setSnapshot((prev) => {
+      if (!prev || prev.date !== originDate) {
+        return prev;
+      }
+      return rebuildSnapshotWithHydration(
+        prev,
+        prev.hydration.filter((entry) => entry.id !== deleted.id),
+      );
+    });
+    if (requestSeqRef.current !== originNavSeq) {
+      return;
+    }
+    setStatusBanner({ message: `Deleted ${deleted.amountMl} ml entry.` });
+  }
+
   const groupedMeals = useMemo(() => {
     const groups = new Map<MealSlotGroupKey, MealEntry[]>();
     for (const key of SLOT_ORDER) {
@@ -737,6 +933,26 @@ export function DiaryView({ repository, onUnauthorized }: DiaryViewProps) {
           <MacroProgressTile label="Fat" value={summary.totalFatG} target={summary.fatTargetG} />
         </div>
       </section>
+
+      <HydrationCard
+        key={snapshot.date}
+        date={snapshot.date}
+        entries={snapshot.hydration}
+        totalWaterMl={summary.totalWaterMl}
+        waterTargetMl={summary.waterTargetMl}
+        timeZone={settings.timezone}
+        repository={repository}
+        quickAddPendingAmount={quickAddPendingAmount}
+        failedQuickAdd={failedQuickAdd}
+        onQuickAdd={handleQuickAdd}
+        onRetryQuickAdd={handleRetryQuickAdd}
+        onDismissFailedQuickAdd={() => setFailedQuickAdd(null)}
+        getNavSeq={() => requestSeqRef.current}
+        onHydrationCreated={handleHydrationCreated}
+        onHydrationUpdated={handleHydrationUpdated}
+        onHydrationDeleted={handleHydrationDeleted}
+        onUnauthorized={onUnauthorized}
+      />
 
       <section className="m3-card stack-md" aria-labelledby="diary-meals-heading">
         <div className="row-between">

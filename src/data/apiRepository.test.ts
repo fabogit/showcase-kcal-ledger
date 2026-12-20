@@ -293,4 +293,146 @@ describe("ApiError and ApiRepository seam", () => {
       status: 404,
     });
   });
+
+  it("loads populated hydration in getDailySnapshot and validates create (201/200), update (PATCH), and bodiless delete hydration calls", async () => {
+    const hydrationInput = {
+      clientRequestId: "22222222-2222-4222-8222-222222222222",
+      entryDate: "2026-06-15",
+      amountMl: 250,
+      source: "quick_add" as const,
+    };
+
+    const persistedHydration = {
+      ...hydrationInput,
+      id: "hyd/with-slash",
+      loggedAt: "2026-06-15T08:00:00.000Z",
+      createdAt: "2026-06-15T08:00:00.000Z",
+      updatedAt: "2026-06-15T08:00:00.000Z",
+    };
+
+    const updatedHydration = {
+      ...persistedHydration,
+      amountMl: 500,
+      updatedAt: "2026-06-15T08:10:00.000Z",
+    };
+
+    const populatedSnapshot = {
+      date: "2026-06-15",
+      meals: [],
+      hydration: [persistedHydration],
+      settings: {
+        dailyKcalTarget: 2000,
+        dailyProteinTargetG: 150,
+        dailyCarbsTargetG: 220,
+        dailyFatTargetG: 70,
+        dailyWaterTargetMl: 2000,
+        timezone: "UTC",
+        defaultEstimationMode: "hybrid",
+        updatedAt: null,
+      },
+      summary: {
+        entryDate: "2026-06-15",
+        totalKcal: 0,
+        totalProteinG: 0,
+        totalCarbsG: 0,
+        totalFatG: 0,
+        totalWaterMl: 250,
+        kcalTarget: 2000,
+        proteinTargetG: 150,
+        carbsTargetG: 220,
+        fatTargetG: 70,
+        waterTargetMl: 2000,
+      },
+    };
+
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(jsonResponse(populatedSnapshot, 200))
+      .mockResolvedValueOnce(
+        jsonResponse({ ...populatedSnapshot, hydration: [{ id: "bad", amountMl: 0 }] }, 200),
+      )
+      .mockResolvedValueOnce(jsonResponse(persistedHydration, 201))
+      .mockResolvedValueOnce(jsonResponse(persistedHydration, 200))
+      .mockResolvedValueOnce(
+        jsonResponse(
+          {
+            error: "Amount must be between 1 and 10000 ml.",
+            fieldErrors: { amountMl: "Amount must be between 1 and 10000 ml." },
+          },
+          400,
+        ),
+      )
+      .mockResolvedValueOnce(jsonResponse({ error: "Unauthorized" }, 401))
+      .mockResolvedValueOnce(jsonResponse({ id: "bad-payload" }, 201))
+      .mockResolvedValueOnce(jsonResponse(updatedHydration, 200))
+      .mockResolvedValueOnce(jsonResponse({ error: "Hydration entry not found" }, 404))
+      .mockResolvedValueOnce(jsonResponse({ ok: true, id: persistedHydration.id }, 200))
+      .mockResolvedValueOnce(jsonResponse({ error: "Hydration entry not found" }, 404));
+
+    const repository = new ApiRepository();
+
+    await expect(repository.getDailySnapshot("2026-06-15")).resolves.toEqual(populatedSnapshot);
+    await expect(repository.getDailySnapshot("2026-06-15")).rejects.toBeInstanceOf(ApiError);
+
+    await expect(repository.createHydration(hydrationInput)).resolves.toEqual(persistedHydration);
+    expect(fetchSpy).toHaveBeenNthCalledWith(3, "/api/hydration", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(hydrationInput),
+    });
+
+    // Idempotent retry returning 200 OK is accepted transparently.
+    await expect(repository.createHydration(hydrationInput)).resolves.toEqual(persistedHydration);
+
+    await expect(repository.createHydration(hydrationInput)).rejects.toMatchObject({
+      name: "ApiError",
+      status: 400,
+      fieldErrors: { amountMl: "Amount must be between 1 and 10000 ml." },
+    });
+
+    await expect(repository.createHydration(hydrationInput)).rejects.toMatchObject({
+      name: "ApiError",
+      status: 401,
+    });
+
+    await expect(repository.createHydration(hydrationInput)).rejects.toBeInstanceOf(ApiError);
+
+    await expect(
+      repository.updateHydration(persistedHydration.id, { amountMl: 500 }),
+    ).resolves.toEqual(updatedHydration);
+    expect(fetchSpy).toHaveBeenNthCalledWith(
+      8,
+      `/api/hydration/${encodeURIComponent(persistedHydration.id)}`,
+      {
+        method: "PATCH",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ amountMl: 500 }),
+      },
+    );
+
+    await expect(repository.updateHydration("missing", { amountMl: 500 })).rejects.toMatchObject({
+      name: "ApiError",
+      status: 404,
+    });
+
+    await expect(repository.deleteHydration(persistedHydration.id)).resolves.toBeUndefined();
+    const deleteInit = fetchSpy.mock.calls[9]?.[1];
+    expect(fetchSpy).toHaveBeenNthCalledWith(
+      10,
+      `/api/hydration/${encodeURIComponent(persistedHydration.id)}`,
+      {
+        method: "DELETE",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+      },
+    );
+    expect(deleteInit?.body).toBeUndefined();
+
+    await expect(repository.deleteHydration("missing")).rejects.toMatchObject({
+      name: "ApiError",
+      status: 404,
+    });
+  });
 });

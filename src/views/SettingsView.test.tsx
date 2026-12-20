@@ -59,6 +59,9 @@ function createStubRepository(overrides: Partial<DataRepository> = {}): DataRepo
     createMeal: vi.fn<DataRepository["createMeal"]>(),
     updateMeal: vi.fn<DataRepository["updateMeal"]>(),
     deleteMeal: vi.fn<DataRepository["deleteMeal"]>(),
+    createHydration: vi.fn<DataRepository["createHydration"]>(),
+    updateHydration: vi.fn<DataRepository["updateHydration"]>(),
+    deleteHydration: vi.fn<DataRepository["deleteHydration"]>(),
     ...overrides,
   };
 }

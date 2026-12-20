@@ -1,6 +1,17 @@
 import { z } from "zod";
-import { isValidIsoDate } from "./nutrition.ts";
+import { HydrationEntrySchema } from "./hydration.ts";
+import {
+  CLIENT_REQUEST_ID_MAX,
+  ClientRequestIdSchema,
+  ENTRY_ID_MAX,
+  IsoDateSchema,
+  canonicalizeIsoDateTime,
+  compareTimestampedEntries,
+  createEntryIdSchema,
+} from "./primitives.ts";
 import { UserSettingsSchema } from "./settings.ts";
+
+export { CLIENT_REQUEST_ID_MAX, IsoDateSchema };
 
 export const MEAL_SLOTS = ["breakfast", "lunch", "dinner", "snack"] as const;
 export const MEAL_SOURCES = ["user", "estimated", "saved_food"] as const;
@@ -10,8 +21,7 @@ export const MEAL_KCAL_MAX = 20000;
 export const MEAL_MACRO_MAX = 2000;
 export const MEAL_ASSUMPTION_MAX = 500;
 export const MEAL_RAW_INPUT_MAX = 1000;
-export const MEAL_ID_MAX = 128;
-export const CLIENT_REQUEST_ID_MAX = 128;
+export const MEAL_ID_MAX = ENTRY_ID_MAX;
 
 export const MEAL_FIELDS = [
   "clientRequestId",
@@ -33,16 +43,7 @@ export type MealFieldErrors = Partial<Record<MealField, string>>;
 
 const MEAL_FIELD_SET: ReadonlySet<string> = new Set<string>(MEAL_FIELDS);
 
-export const IsoDateSchema = z
-  .string({ error: "Date must be in YYYY-MM-DD format." })
-  .refine(isValidIsoDate, "Enter a valid calendar date in YYYY-MM-DD format.");
-
-export const MealIdSchema = z
-  .string({ error: "Meal ID is required." })
-  .trim()
-  .min(1, "Meal ID is required.")
-  .max(MEAL_ID_MAX, `Meal ID must be at most ${MEAL_ID_MAX} characters.`)
-  .refine((value) => !/\s/.test(value), "Meal ID cannot contain whitespace.");
+export const MealIdSchema = createEntryIdSchema("Meal");
 
 export const MealSlotSchema = z.enum(MEAL_SLOTS, {
   error: "Meal slot must be breakfast, lunch, dinner, or snack.",
@@ -107,14 +108,7 @@ export const MealEntrySchema = z.strictObject({
 export type MealEntry = z.infer<typeof MealEntrySchema>;
 
 export const CreateMealRequestSchema = z.strictObject({
-  clientRequestId: z
-    .string({ error: "Client request ID is required." })
-    .trim()
-    .min(1, "Client request ID is required.")
-    .max(
-      CLIENT_REQUEST_ID_MAX,
-      `Client request ID must be at most ${CLIENT_REQUEST_ID_MAX} characters.`,
-    ),
+  clientRequestId: ClientRequestIdSchema,
   entryDate: IsoDateSchema,
   loggedAt: z.iso
     .datetime({ error: "Logged timestamp must be an ISO-8601 UTC datetime." })
@@ -170,8 +164,7 @@ export type DailySummary = z.infer<typeof DailySummarySchema>;
 export const DailySnapshotSchema = z.strictObject({
   date: IsoDateSchema,
   meals: z.array(MealEntrySchema),
-  // [TECHNICAL DEBT] Empty placeholder until Issue #5 introduces HydrationEntrySchema.
-  hydration: z.array(z.never()),
+  hydration: z.array(HydrationEntrySchema),
   settings: UserSettingsSchema,
   summary: DailySummarySchema,
 });
@@ -192,11 +185,6 @@ function normalizeNullableText(value: string | null): string | null {
   }
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : null;
-}
-
-function canonicalizeIsoDateTime(value: string): string {
-  const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime()) ? value : parsed.toISOString();
 }
 
 /**
@@ -275,14 +263,5 @@ export function compareMealEntries(
   a: Pick<MealEntry, "loggedAt" | "createdAt" | "id">,
   b: Pick<MealEntry, "loggedAt" | "createdAt" | "id">,
 ): number {
-  if (a.loggedAt !== b.loggedAt) {
-    return a.loggedAt < b.loggedAt ? -1 : 1;
-  }
-  if (a.createdAt !== b.createdAt) {
-    return a.createdAt < b.createdAt ? -1 : 1;
-  }
-  if (a.id !== b.id) {
-    return a.id < b.id ? -1 : 1;
-  }
-  return 0;
+  return compareTimestampedEntries(a, b);
 }

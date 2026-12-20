@@ -151,7 +151,9 @@ html.dark .m3-card {
   background-color: var(--md-sys-color-secondary-container);
   color: var(--md-sys-color-on-secondary-container);
   border: none;
+  min-height: 44px;
   padding: 0.625rem 1.125rem;
+  white-space: nowrap;
 }
 
 .m3-btn-outlined {
@@ -260,6 +262,44 @@ progress.m3-progress-over::-webkit-progress-value {
 
 progress.m3-progress-over::-moz-progress-bar {
   background-color: var(--md-sys-color-error);
+}
+
+progress.m3-progress-water::-webkit-progress-value {
+  background-color: var(--md-sys-color-secondary);
+}
+
+progress.m3-progress-water::-moz-progress-bar {
+  background-color: var(--md-sys-color-secondary);
+}
+
+.hydration-header-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+
+.hydration-value {
+  font-size: 1.25rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.hydration-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.hydration-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.hydration-item {
+  border: 1px solid var(--md-sys-color-outline-variant);
 }
 
 .m3-btn-danger-outlined {

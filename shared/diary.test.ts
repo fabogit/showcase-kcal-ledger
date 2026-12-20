@@ -119,11 +119,22 @@ describe("shared diary Zod v4 schemas", () => {
     }
   });
 
-  it("validates DailySnapshotSchema placeholder hydration=[] and rejects non-empty hydration", () => {
+  it("validates DailySnapshotSchema with populated HydrationEntry items and rejects malformed hydration entries", () => {
     const validSnapshot = {
       date: "2026-06-15",
       meals: [],
-      hydration: [],
+      hydration: [
+        {
+          id: "h1",
+          clientRequestId: "22222222-2222-4222-8222-222222222222",
+          entryDate: "2026-06-15",
+          loggedAt: "2026-06-15T08:00:00.000Z",
+          amountMl: 250,
+          source: "quick_add",
+          createdAt: "2026-06-15T08:00:00.000Z",
+          updatedAt: "2026-06-15T08:00:00.000Z",
+        },
+      ],
       settings: DEFAULT_USER_SETTINGS,
       summary: {
         entryDate: "2026-06-15",
@@ -131,7 +142,7 @@ describe("shared diary Zod v4 schemas", () => {
         totalProteinG: 0,
         totalCarbsG: 0,
         totalFatG: 0,
-        totalWaterMl: 0,
+        totalWaterMl: 250,
         kcalTarget: 2000,
         proteinTargetG: 150,
         carbsTargetG: 220,

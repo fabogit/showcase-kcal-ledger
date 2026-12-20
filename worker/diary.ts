@@ -8,6 +8,7 @@ import {
   type ParsedUpdateMealRequest,
 } from "../shared/diary.ts";
 import { computeDailySummary, getLocalDateString } from "../shared/nutrition.ts";
+import { parseHydrationEntryRow, prepareHydrationByDateStatement } from "./hydration.ts";
 import { getOwnerSettings } from "./settings.ts";
 
 const MEAL_COLUMNS = `id,
@@ -105,13 +106,17 @@ export async function getDailyDiary(
   const settings = await getOwnerSettings(db);
   const entryDate = requestedDate ?? getLocalDateString(now, settings.timezone);
 
-  const result = await db
-    .prepare(SELECT_MEALS_BY_DATE_SQL)
-    .bind(entryDate)
-    .all<Record<string, unknown>>();
+  const batchResults = await db.batch<Record<string, unknown>>([
+    db.prepare(SELECT_MEALS_BY_DATE_SQL).bind(entryDate),
+    prepareHydrationByDateStatement(db, entryDate),
+  ]);
+  const [mealsResult, hydrationResult] = batchResults;
+  if (!mealsResult || !hydrationResult) {
+    throw new Error("Daily diary batch query returned incomplete results");
+  }
 
-  const meals = result.results.map(parseMealEntryRow);
-  const hydration: never[] = [];
+  const meals = mealsResult.results.map(parseMealEntryRow);
+  const hydration = hydrationResult.results.map(parseHydrationEntryRow);
   const summary = computeDailySummary(entryDate, meals, hydration, settings);
 
   return {
