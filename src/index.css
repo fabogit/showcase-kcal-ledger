@@ -70,11 +70,20 @@ select {
   font-size: 1.375rem;
   font-weight: 600;
   letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+
+.app-header-actions {
+  flex-shrink: 0;
+}
+
+.app-header-actions .m3-btn-outlined {
+  white-space: nowrap;
 }
 
 .app-main {
   flex: 1;
-  padding: 0.75rem 1rem 5.75rem;
+  padding: 0.75rem 1rem calc(6.75rem + env(safe-area-inset-bottom, 0px));
   display: flex;
   flex-direction: column;
   gap: 1rem;
@@ -193,8 +202,150 @@ html.dark .m3-card {
   border-radius: var(--md-sys-shape-corner-full);
   font-size: 0.75rem;
   font-weight: 500;
+  white-space: nowrap;
   background-color: var(--md-sys-color-primary-container);
   color: var(--md-sys-color-on-primary-container);
+}
+
+.m3-chip-warning {
+  background-color: var(--md-sys-color-warning-container);
+  color: var(--md-sys-color-on-warning-container);
+}
+
+.m3-card-tonal {
+  background-color: var(--md-sys-color-surface-container-low);
+  border-radius: var(--md-sys-shape-corner-medium);
+  padding: 0.875rem;
+}
+
+html.dark .m3-card-tonal {
+  background-color: var(--md-sys-color-surface-container);
+}
+
+progress.m3-progress {
+  appearance: none;
+  -webkit-appearance: none;
+  display: block;
+  width: 100%;
+  height: 8px;
+  border: none;
+  border-radius: var(--md-sys-shape-corner-full);
+  background-color: var(--md-sys-color-surface-container-high);
+  overflow: hidden;
+}
+
+progress.m3-progress-sm {
+  height: 6px;
+}
+
+progress.m3-progress::-webkit-progress-bar {
+  border-radius: var(--md-sys-shape-corner-full);
+  background-color: var(--md-sys-color-surface-container-high);
+}
+
+progress.m3-progress::-webkit-progress-value {
+  border-radius: var(--md-sys-shape-corner-full);
+  background-color: var(--md-sys-color-primary);
+  transition: width 200ms ease;
+}
+
+progress.m3-progress::-moz-progress-bar {
+  border-radius: var(--md-sys-shape-corner-full);
+  background-color: var(--md-sys-color-primary);
+}
+
+progress.m3-progress-over::-webkit-progress-value {
+  background-color: var(--md-sys-color-error);
+}
+
+progress.m3-progress-over::-moz-progress-bar {
+  background-color: var(--md-sys-color-error);
+}
+
+.m3-btn-danger-outlined {
+  color: var(--md-sys-color-error);
+  border-color: var(--md-sys-color-error);
+}
+
+.diary-date-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.diary-date-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.diary-date-input {
+  width: auto;
+  min-height: 44px;
+  padding: 0.4375rem 0.625rem;
+}
+
+.diary-kcal-value {
+  font-size: 1.5rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.diary-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.diary-macro-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 0.75rem;
+}
+
+.diary-meal-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.diary-meal-item {
+  border: 1px solid var(--md-sys-color-outline-variant);
+}
+
+.diary-meal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.diary-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  align-items: center;
+}
+
+@media (max-width: 420px) {
+  .app-header {
+    padding: 0.75rem 0.75rem 0.5rem;
+    gap: 0.5rem;
+  }
+
+  .app-header-meta,
+  .app-header-actions {
+    gap: 0.375rem;
+  }
+
+  .app-title {
+    font-size: 1.125rem;
+  }
+
+  .app-header-actions .m3-btn-outlined {
+    padding: 0.4375rem 0.6875rem;
+  }
 }
 
 .m3-divider {

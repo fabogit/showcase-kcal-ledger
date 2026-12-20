@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ApiRepository } from "./data/apiRepository.ts";
 import { fetchAuthStatus, loginOwner, logoutOwner } from "./data/authClient.ts";
+import { DiaryView } from "./views/DiaryView.tsx";
 import { LoginView } from "./views/LoginView.tsx";
 import { SettingsView } from "./views/SettingsView.tsx";
 
@@ -11,11 +12,6 @@ const TAB_TITLES: Record<TabKey, string> = {
   diary: "Diary",
   foods: "Saved Foods",
   settings: "Settings",
-};
-
-const PLACEHOLDER_SUMMARIES: Record<Exclude<TabKey, "settings">, string> = {
-  diary: "Daily summary, meal slots, and hydration tracking arrive in Milestone M2.",
-  foods: "Reusable personal food templates and portion scaling arrive in Milestone M3.",
 };
 
 function readInitialTheme(): "light" | "dark" {
@@ -192,7 +188,9 @@ export function App() {
           </div>
         ) : null}
 
-        {activeTab === "settings" ? (
+        {activeTab === "diary" ? (
+          <DiaryView repository={repository} onUnauthorized={handleUnauthorized} />
+        ) : activeTab === "settings" ? (
           <SettingsView
             repository={repository}
             loggingOut={loggingOut}
@@ -204,7 +202,9 @@ export function App() {
             <h2 id="active-tab-heading" className="section-title">
               {TAB_TITLES[activeTab]}
             </h2>
-            <p className="muted-text">{PLACEHOLDER_SUMMARIES[activeTab]}</p>
+            <p className="muted-text">
+              Reusable personal food templates and portion scaling arrive in Milestone M3.
+            </p>
           </section>
         )}
       </main>

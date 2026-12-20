@@ -6,11 +6,19 @@ import {
   type AuthStatusResponse,
   type LoginSuccessResponse,
 } from "../shared/auth.ts";
+import {
+  CreateMealRequestSchema,
+  IsoDateSchema,
+  MealIdSchema,
+  UpdateMealRequestSchema,
+  extractMealFieldErrors,
+} from "../shared/diary.ts";
 import { UpdateSettingsRequestSchema, extractSettingsFieldErrors } from "../shared/settings.ts";
 import { hmacClientIp, verifyPassphrase } from "./auth/crypto.ts";
 import { isLocalHttpRequest } from "./auth/encoding.ts";
 import { claimRateLimitSlot, releaseRateLimitOnSuccess } from "./auth/rateLimit.ts";
 import { clearOwnerSession, issueOwnerSession, verifyOwnerSession } from "./auth/session.ts";
+import { createMealEntry, deleteMealEntry, getDailyDiary, updateMealEntry } from "./diary.ts";
 import { getConfiguredAuthSecrets, type AppBindings } from "./env.ts";
 import { csrfGuard } from "./middleware/csrf.ts";
 import { requireOwner } from "./middleware/requireOwner.ts";
@@ -42,9 +50,15 @@ function rateLimitedResponse(
 }
 
 const MAX_JSON_BODY_BYTES = 4 * 1024;
+const MAX_MEAL_JSON_BODY_BYTES = 8 * 1024;
 
 const jsonBodyLimit = bodyLimit({
   maxSize: MAX_JSON_BODY_BYTES,
+  onError: (c) => c.json({ error: "Request body too large" }, 413),
+});
+
+const mealBodyLimit = bodyLimit({
+  maxSize: MAX_MEAL_JSON_BODY_BYTES,
   onError: (c) => c.json({ error: "Request body too large" }, 413),
 });
 
@@ -174,6 +188,85 @@ export function createApp(): Hono<{ Bindings: AppBindings }> {
 
     const updated = await upsertOwnerSettings(c.env.DB, parsed.data);
     return c.json(updated);
+  });
+
+  app.get("/api/diary", requireOwner, async (c) => {
+    const url = new URL(c.req.url);
+    let requestedDate: string | undefined;
+    if (url.searchParams.has("date")) {
+      const parsedDate = IsoDateSchema.safeParse(url.searchParams.get("date") ?? "");
+      if (!parsedDate.success) {
+        return c.json(
+          { error: parsedDate.error.issues[0]?.message ?? "Invalid date parameter." },
+          400,
+        );
+      }
+      requestedDate = parsedDate.data;
+    }
+
+    const snapshot = await getDailyDiary(c.env.DB, requestedDate);
+    return c.json(snapshot);
+  });
+
+  app.post("/api/meals", requireOwner, mealBodyLimit, async (c) => {
+    let body: unknown;
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json({ error: "Invalid JSON payload" }, 400);
+    }
+
+    const parsed = CreateMealRequestSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json(extractMealFieldErrors(parsed.error), 400);
+    }
+
+    const result = await createMealEntry(c.env.DB, parsed.data);
+    if ("conflictDeleted" in result) {
+      return c.json({ error: "Meal entry was deleted concurrently during retry." }, 409);
+    }
+
+    return c.json(result.meal, result.created ? 201 : 200);
+  });
+
+  app.patch("/api/meals/:id", requireOwner, mealBodyLimit, async (c) => {
+    const parsedId = MealIdSchema.safeParse(c.req.param("id"));
+    if (!parsedId.success) {
+      return c.json({ error: parsedId.error.issues[0]?.message ?? "Invalid meal ID." }, 400);
+    }
+
+    let body: unknown;
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json({ error: "Invalid JSON payload" }, 400);
+    }
+
+    const parsed = UpdateMealRequestSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json(extractMealFieldErrors(parsed.error), 400);
+    }
+
+    const updated = await updateMealEntry(c.env.DB, parsedId.data, parsed.data);
+    if (!updated) {
+      return c.json({ error: "Meal entry not found" }, 404);
+    }
+
+    return c.json(updated);
+  });
+
+  app.delete("/api/meals/:id", requireOwner, jsonBodyLimit, async (c) => {
+    const parsedId = MealIdSchema.safeParse(c.req.param("id"));
+    if (!parsedId.success) {
+      return c.json({ error: parsedId.error.issues[0]?.message ?? "Invalid meal ID." }, 400);
+    }
+
+    const deleted = await deleteMealEntry(c.env.DB, parsedId.data);
+    if (!deleted) {
+      return c.json({ error: "Meal entry not found" }, 404);
+    }
+
+    return c.json({ ok: true, id: parsedId.data });
   });
 
   app.all("/api/*", (c) => c.json({ error: "Not found" }, 404));

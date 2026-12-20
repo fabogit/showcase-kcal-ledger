@@ -10,6 +10,37 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
+function makeEmptyDiaryResponse(date = "2026-12-20") {
+  return {
+    date,
+    meals: [],
+    hydration: [],
+    settings: {
+      dailyKcalTarget: 2000,
+      dailyProteinTargetG: 150,
+      dailyCarbsTargetG: 220,
+      dailyFatTargetG: 70,
+      dailyWaterTargetMl: 2000,
+      timezone: "UTC",
+      defaultEstimationMode: "hybrid" as const,
+      updatedAt: null,
+    },
+    summary: {
+      entryDate: date,
+      totalKcal: 0,
+      totalProteinG: 0,
+      totalCarbsG: 0,
+      totalFatG: 0,
+      totalWaterMl: 0,
+      kcalTarget: 2000,
+      proteinTargetG: 150,
+      carbsTargetG: 220,
+      fatTargetG: 70,
+      waterTargetMl: 2000,
+    },
+  };
+}
+
 describe("App authentication and shell seam", () => {
   afterEach(() => {
     vi.restoreAllMocks();
@@ -67,6 +98,9 @@ describe("App authentication and shell seam", () => {
       }
       if (url.endsWith("/api/auth/logout")) {
         return jsonResponse({ ok: true });
+      }
+      if (url.includes("/api/diary")) {
+        return jsonResponse(makeEmptyDiaryResponse());
       }
       if (url.endsWith("/api/settings")) {
         return jsonResponse({
@@ -130,6 +164,9 @@ describe("App authentication and shell seam", () => {
       if (url.endsWith("/api/auth/me")) {
         return jsonResponse({ authenticated: true, mode: "owner", configured: true });
       }
+      if (url.includes("/api/diary")) {
+        return jsonResponse(makeEmptyDiaryResponse());
+      }
       if (url.endsWith("/api/auth/logout")) {
         return jsonResponse({ error: "Server unavailable" }, 503);
       }
@@ -164,6 +201,9 @@ describe("App authentication and shell seam", () => {
         typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
       if (url.endsWith("/api/auth/me")) {
         return jsonResponse({ authenticated: true, mode: "owner", configured: true });
+      }
+      if (url.includes("/api/diary")) {
+        return jsonResponse(makeEmptyDiaryResponse());
       }
       if (url.endsWith("/api/settings") && (!init?.method || init.method === "GET")) {
         return jsonResponse(storedSettings);
@@ -230,6 +270,9 @@ describe("App authentication and shell seam", () => {
         settingsAuthorized = true;
         return jsonResponse({ authenticated: true, mode: "owner" });
       }
+      if (url.includes("/api/diary")) {
+        return jsonResponse(makeEmptyDiaryResponse());
+      }
       if (url.endsWith("/api/settings")) {
         if (!settingsAuthorized) {
           return jsonResponse({ error: "Unauthorized" }, 401);
@@ -266,9 +309,17 @@ describe("App authentication and shell seam", () => {
 
   it("does not write themePreference to localStorage on initial mount and persists only on explicit toggle", async () => {
     const user = userEvent.setup();
-    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      jsonResponse({ authenticated: true, mode: "owner", configured: true }),
-    );
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url =
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/api/auth/me")) {
+        return jsonResponse({ authenticated: true, mode: "owner", configured: true });
+      }
+      if (url.includes("/api/diary")) {
+        return jsonResponse(makeEmptyDiaryResponse());
+      }
+      return jsonResponse({ error: "Not found" }, 404);
+    });
 
     render(<App />);
     expect(await screen.findByText("Owner")).toBeInTheDocument();
@@ -281,5 +332,76 @@ describe("App authentication and shell seam", () => {
     await user.click(screen.getByRole("button", { name: /Switch to light theme/i }));
     expect(document.documentElement.classList.contains("light")).toBe(true);
     expect(localStorage.getItem("themePreference")).toBe("light");
+  });
+
+  it("loads DiaryView, logs a manual meal updating totals, and recovers from /api/diary 401", async () => {
+    const user = userEvent.setup();
+    let diaryAuthorized = true;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url =
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/api/auth/me")) {
+        return jsonResponse({ authenticated: true, mode: "owner", configured: true });
+      }
+      if (url.includes("/api/diary")) {
+        if (!diaryAuthorized) {
+          return jsonResponse({ error: "Unauthorized" }, 401);
+        }
+        return jsonResponse(makeEmptyDiaryResponse("2026-12-20"));
+      }
+      if (url.endsWith("/api/meals") && init?.method === "POST") {
+        const rawBody = typeof init.body === "string" ? init.body : "{}";
+        const body = JSON.parse(rawBody) as {
+          clientRequestId: string;
+          entryDate: string;
+          mealSlot: "breakfast" | "lunch" | "dinner" | "snack" | null;
+          name: string;
+          kcal: number;
+          proteinG: number;
+          carbsG: number;
+          fatG: number;
+        };
+        return jsonResponse(
+          {
+            id: "meal-app-1",
+            clientRequestId: body.clientRequestId,
+            entryDate: body.entryDate,
+            loggedAt: "2026-12-20T12:00:00.000Z",
+            mealSlot: body.mealSlot,
+            name: body.name,
+            kcal: body.kcal,
+            proteinG: body.proteinG,
+            carbsG: body.carbsG,
+            fatG: body.fatG,
+            source: "user",
+            assumption: null,
+            rawInput: null,
+            createdAt: "2026-12-20T12:00:00.000Z",
+            updatedAt: "2026-12-20T12:00:00.000Z",
+          },
+          201,
+        );
+      }
+      return jsonResponse({ error: "Not found" }, 404);
+    });
+
+    render(<App />);
+    expect(await screen.findByText("0 / 2000 kcal")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Add meal" }));
+    await user.type(screen.getByLabelText("Meal name"), "Pasta");
+    await user.clear(screen.getByLabelText("Calories (kcal)"));
+    await user.type(screen.getByLabelText("Calories (kcal)"), "520");
+    await user.click(screen.getByRole("button", { name: "Save meal" }));
+
+    expect(await screen.findByText("520 / 2000 kcal")).toBeInTheDocument();
+    expect(screen.getByText("Pasta")).toBeInTheDocument();
+
+    // Expire session and navigate to trigger /api/diary 401.
+    diaryAuthorized = false;
+    await user.click(screen.getByRole("button", { name: "Previous day" }));
+    expect(await screen.findByRole("status")).toHaveTextContent(/Your Owner session expired/i);
+    expect(screen.getByLabelText("Owner passphrase")).toBeEnabled();
   });
 });
