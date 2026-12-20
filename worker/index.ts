@@ -6,12 +6,15 @@ import {
   type AuthStatusResponse,
   type LoginSuccessResponse,
 } from "../shared/auth.ts";
+import { UpdateSettingsRequestSchema, extractSettingsFieldErrors } from "../shared/settings.ts";
 import { hmacClientIp, verifyPassphrase } from "./auth/crypto.ts";
 import { isLocalHttpRequest } from "./auth/encoding.ts";
 import { claimRateLimitSlot, releaseRateLimitOnSuccess } from "./auth/rateLimit.ts";
 import { clearOwnerSession, issueOwnerSession, verifyOwnerSession } from "./auth/session.ts";
 import { getConfiguredAuthSecrets, type AppBindings } from "./env.ts";
 import { csrfGuard } from "./middleware/csrf.ts";
+import { requireOwner } from "./middleware/requireOwner.ts";
+import { getOwnerSettings, upsertOwnerSettings } from "./settings.ts";
 
 function extractClientIp(request: Request): string | null {
   const cfIp = request.headers.get("CF-Connecting-IP")?.trim();
@@ -38,10 +41,10 @@ function rateLimitedResponse(
   );
 }
 
-const MAX_AUTH_BODY_BYTES = 4 * 1024;
+const MAX_JSON_BODY_BYTES = 4 * 1024;
 
-const authBodyLimit = bodyLimit({
-  maxSize: MAX_AUTH_BODY_BYTES,
+const jsonBodyLimit = bodyLimit({
+  maxSize: MAX_JSON_BODY_BYTES,
   onError: (c) => c.json({ error: "Request body too large" }, 413),
 });
 
@@ -52,7 +55,7 @@ export function createApp(): Hono<{ Bindings: AppBindings }> {
   const app = new Hono<{ Bindings: AppBindings }>();
 
   app.use("/api/*", secureHeaders());
-  app.use("/api/auth/*", async (c, next) => {
+  app.use("/api/*", async (c, next) => {
     await next();
     c.header("Cache-Control", "no-store");
   });
@@ -96,7 +99,7 @@ export function createApp(): Hono<{ Bindings: AppBindings }> {
     return c.json(status);
   });
 
-  app.post("/api/auth/login", authBodyLimit, async (c) => {
+  app.post("/api/auth/login", jsonBodyLimit, async (c) => {
     const secrets = getConfiguredAuthSecrets(c.env);
     if (!secrets) {
       return c.json({ error: "Server authentication is not configured" }, 503);
@@ -146,9 +149,31 @@ export function createApp(): Hono<{ Bindings: AppBindings }> {
     return c.json(response);
   });
 
-  app.post("/api/auth/logout", authBodyLimit, (c) => {
+  app.post("/api/auth/logout", jsonBodyLimit, (c) => {
     clearOwnerSession(c);
     return c.json({ ok: true });
+  });
+
+  app.get("/api/settings", requireOwner, async (c) => {
+    const settings = await getOwnerSettings(c.env.DB);
+    return c.json(settings);
+  });
+
+  app.put("/api/settings", requireOwner, jsonBodyLimit, async (c) => {
+    let body: unknown;
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json({ error: "Invalid JSON payload" }, 400);
+    }
+
+    const parsed = UpdateSettingsRequestSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json(extractSettingsFieldErrors(parsed.error), 400);
+    }
+
+    const updated = await upsertOwnerSettings(c.env.DB, parsed.data);
+    return c.json(updated);
   });
 
   app.all("/api/*", (c) => c.json({ error: "Not found" }, 404));

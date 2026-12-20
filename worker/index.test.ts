@@ -511,8 +511,362 @@ describe("Worker HTTP boundary seam", () => {
       createEnv(),
     );
     expect(unknownApi.status).toBe(404);
+    expect(unknownApi.headers.get("Cache-Control")).toBe("no-store");
     await expect(unknownApi.json()).resolves.toEqual({ error: "Not found" });
   });
+
+  it("applies Cache-Control: no-store globally across /api/* including health and CSRF errors", async () => {
+    const healthRes = await app.fetch(
+      new Request("https://kcal-ledger.example.workers.dev/api/health"),
+      createEnv(),
+    );
+    expect(healthRes.status).toBe(200);
+    expect(healthRes.headers.get("Cache-Control")).toBe("no-store");
+
+    const csrfFail = await app.fetch(
+      new Request("https://kcal-ledger.example.workers.dev/api/settings", {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://evil.example.com",
+        },
+        body: "{}",
+      }),
+      createEnv(),
+    );
+    expect(csrfFail.status).toBe(403);
+    expect(csrfFail.headers.get("Cache-Control")).toBe("no-store");
+  });
+
+  it("enforces auth (401) and unconfigured secrets (503) on GET and PUT /api/settings", async () => {
+    const unauthGet = await app.fetch(
+      new Request("https://kcal-ledger.example.workers.dev/api/settings"),
+      createEnv(),
+    );
+    expect(unauthGet.status).toBe(401);
+    expect(unauthGet.headers.get("Cache-Control")).toBe("no-store");
+
+    const unauthPut = await app.fetch(
+      new Request("https://kcal-ledger.example.workers.dev/api/settings", {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://kcal-ledger.example.workers.dev",
+        },
+        body: JSON.stringify({
+          dailyKcalTarget: 2100,
+          dailyProteinTargetG: 160,
+          dailyCarbsTargetG: 210,
+          dailyFatTargetG: 70,
+          dailyWaterTargetMl: 2500,
+          timezone: "UTC",
+          defaultEstimationMode: "hybrid",
+        }),
+      }),
+      createEnv(),
+    );
+    expect(unauthPut.status).toBe(401);
+
+    const rotatedGet = await app.fetch(
+      new Request("https://kcal-ledger.example.workers.dev/api/settings", {
+        headers: {
+          Cookie: `${SESSION_COOKIE_NAME}=${await createSessionToken(OTHER_SESSION_SECRET)}`,
+        },
+      }),
+      createEnv(),
+    );
+    expect(rotatedGet.status).toBe(401);
+
+    const unconfiguredGet = await app.fetch(
+      new Request("https://kcal-ledger.example.workers.dev/api/settings"),
+      createEnv({ SESSION_SECRET: "" }),
+    );
+    expect(unconfiguredGet.status).toBe(503);
+
+    const unconfiguredPut = await app.fetch(
+      new Request("https://kcal-ledger.example.workers.dev/api/settings", {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://kcal-ledger.example.workers.dev",
+        },
+        body: "{}",
+      }),
+      createEnv({ OWNER_PASSPHRASE_HASH: "   " }),
+    );
+    expect(unconfiguredPut.status).toBe(503);
+  });
+
+  it("returns default Daily Targets read-only on empty user_settings and persists/updates id = 1 via PUT", async () => {
+    const cookieVal = await loginAndGetCookie();
+
+    const defaultGet = await app.fetch(
+      new Request("https://kcal-ledger.example.workers.dev/api/settings", {
+        headers: { Cookie: `${SESSION_COOKIE_NAME}=${cookieVal}` },
+      }),
+      createEnv(),
+    );
+    expect(defaultGet.status).toBe(200);
+    expect(defaultGet.headers.get("Cache-Control")).toBe("no-store");
+    await expect(defaultGet.json()).resolves.toEqual({
+      dailyKcalTarget: 2000,
+      dailyProteinTargetG: 150,
+      dailyCarbsTargetG: 220,
+      dailyFatTargetG: 70,
+      dailyWaterTargetMl: 2000,
+      timezone: "UTC",
+      defaultEstimationMode: "hybrid",
+      updatedAt: null,
+    });
+
+    const countAfterGet = dbHandle.rawDb
+      .prepare("SELECT COUNT(*) AS count FROM user_settings")
+      .get() as { count: number };
+    expect(countAfterGet.count).toBe(0);
+
+    const firstPut = await app.fetch(
+      makeSettingsPutRequest(cookieVal, {
+        dailyKcalTarget: 2000,
+        dailyProteinTargetG: 150,
+        dailyCarbsTargetG: 220,
+        dailyFatTargetG: 70,
+        dailyWaterTargetMl: 2000,
+        timezone: "UTC",
+        defaultEstimationMode: "hybrid",
+      }),
+      createEnv(),
+    );
+    expect(firstPut.status).toBe(200);
+    expect(firstPut.headers.get("Cache-Control")).toBe("no-store");
+    const firstBody = (await firstPut.json()) as { timezone: string; updatedAt: string };
+    expect(firstBody.timezone).toBe("UTC");
+    expect(Number.isNaN(Date.parse(firstBody.updatedAt))).toBe(false);
+
+    const secondPut = await app.fetch(
+      makeSettingsPutRequest(cookieVal, {
+        dailyKcalTarget: 2450,
+        dailyProteinTargetG: 165.5,
+        dailyCarbsTargetG: 260,
+        dailyFatTargetG: 80.5,
+        dailyWaterTargetMl: 0,
+        timezone: "Europe/Rome",
+        defaultEstimationMode: "manual",
+      }),
+      createEnv(),
+    );
+    expect(secondPut.status).toBe(200);
+    const secondBody = (await secondPut.json()) as Record<string, unknown>;
+    expect(secondBody).toMatchObject({
+      dailyKcalTarget: 2450,
+      dailyProteinTargetG: 165.5,
+      dailyCarbsTargetG: 260,
+      dailyFatTargetG: 80.5,
+      dailyWaterTargetMl: 0,
+      timezone: "Europe/Rome",
+      defaultEstimationMode: "manual",
+    });
+
+    const countAfterUpdates = dbHandle.rawDb
+      .prepare("SELECT COUNT(*) AS count FROM user_settings")
+      .get() as { count: number };
+    expect(countAfterUpdates.count).toBe(1);
+
+    const persistedGet = await app.fetch(
+      new Request("https://kcal-ledger.example.workers.dev/api/settings", {
+        headers: { Cookie: `${SESSION_COOKIE_NAME}=${cookieVal}` },
+      }),
+      createEnv(),
+    );
+    expect(persistedGet.status).toBe(200);
+    await expect(persistedGet.json()).resolves.toEqual(secondBody);
+  });
+
+  it("validates PUT /api/settings CSRF, JSON Content-Type, bodyLimit (413), malformed JSON, ranges, timezones, and strict keys", async () => {
+    const cookieVal = await loginAndGetCookie();
+
+    const nonJson = await app.fetch(
+      new Request("https://kcal-ledger.example.workers.dev/api/settings", {
+        method: "PUT",
+        headers: {
+          "Content-Type": "text/plain",
+          Origin: "https://kcal-ledger.example.workers.dev",
+          Cookie: `${SESSION_COOKIE_NAME}=${cookieVal}`,
+        },
+        body: "{}",
+      }),
+      createEnv(),
+    );
+    expect(nonJson.status).toBe(415);
+    expect(nonJson.headers.get("Cache-Control")).toBe("no-store");
+
+    const oversized = await app.fetch(
+      makeSettingsPutRequest(cookieVal, {
+        dailyKcalTarget: 2000,
+        dailyProteinTargetG: 150,
+        dailyCarbsTargetG: 220,
+        dailyFatTargetG: 70,
+        dailyWaterTargetMl: 2000,
+        timezone: "UTC",
+        defaultEstimationMode: "hybrid",
+        pad: "x".repeat(5000),
+      }),
+      createEnv(),
+    );
+    expect(oversized.status).toBe(413);
+    await expect(oversized.json()).resolves.toEqual({ error: "Request body too large" });
+
+    const malformedJson = await app.fetch(
+      new Request("https://kcal-ledger.example.workers.dev/api/settings", {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://kcal-ledger.example.workers.dev",
+          Cookie: `${SESSION_COOKIE_NAME}=${cookieVal}`,
+        },
+        body: "{bad-json",
+      }),
+      createEnv(),
+    );
+    expect(malformedJson.status).toBe(400);
+
+    const base = {
+      dailyKcalTarget: 2000,
+      dailyProteinTargetG: 150,
+      dailyCarbsTargetG: 220,
+      dailyFatTargetG: 70,
+      dailyWaterTargetMl: 2000,
+      timezone: "UTC",
+      defaultEstimationMode: "hybrid",
+    };
+
+    for (const badZone of ["Invalid/Zone", "US/Eastern", "utc", "Etc/UTC"]) {
+      const res = await app.fetch(
+        makeSettingsPutRequest(cookieVal, { ...base, timezone: badZone }),
+        createEnv(),
+      );
+      expect(res.status, `expected ${badZone} to return 400`).toBe(400);
+      const body = (await res.json()) as { error: string; fieldErrors?: Record<string, string> };
+      expect(body.error).toBeTruthy();
+      expect(body.fieldErrors?.timezone).toBeTruthy();
+    }
+
+    const badFields = await app.fetch(
+      makeSettingsPutRequest(cookieVal, {
+        ...base,
+        dailyKcalTarget: 0,
+        dailyProteinTargetG: -5,
+        dailyWaterTargetMl: 12.5,
+        defaultEstimationMode: "unknown",
+      }),
+      createEnv(),
+    );
+    expect(badFields.status).toBe(400);
+    const badFieldsBody = (await badFields.json()) as {
+      error: string;
+      fieldErrors?: Record<string, string>;
+    };
+    expect(badFieldsBody.fieldErrors?.dailyKcalTarget).toBeTruthy();
+    expect(badFieldsBody.fieldErrors?.dailyProteinTargetG).toBeTruthy();
+    expect(badFieldsBody.fieldErrors?.dailyWaterTargetMl).toBeTruthy();
+    expect(badFieldsBody.fieldErrors?.defaultEstimationMode).toBeTruthy();
+
+    const extraKeyRes = await app.fetch(
+      makeSettingsPutRequest(cookieVal, { ...base, updatedAt: "2026-12-20T00:00:00.000Z" }),
+      createEnv(),
+    );
+    expect(extraKeyRes.status).toBe(400);
+  });
+
+  it("sanitizes corrupted user_settings row timezone and non-ISO updated_at on GET with structured warnings instead of 500", async () => {
+    const cookieVal = await loginAndGetCookie();
+    dbHandle.rawDb
+      .prepare(
+        `INSERT INTO user_settings (
+           id, daily_kcal_target, daily_protein_target_g, daily_carbs_target_g,
+           daily_fat_target_g, daily_water_target_ml, timezone,
+           default_estimation_mode, updated_at
+         ) VALUES (1, 2100, 140, 200, 65, 1800, 'Invalid/Corrupted', 'hybrid', 'Dec 20, 2026')`,
+      )
+      .run();
+
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const res = await app.fetch(
+      new Request("https://kcal-ledger.example.workers.dev/api/settings", {
+        headers: { Cookie: `${SESSION_COOKIE_NAME}=${cookieVal}` },
+      }),
+      createEnv(),
+    );
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({
+      dailyKcalTarget: 2100,
+      dailyProteinTargetG: 140,
+      dailyCarbsTargetG: 200,
+      dailyFatTargetG: 65,
+      dailyWaterTargetMl: 1800,
+      timezone: "UTC",
+      defaultEstimationMode: "hybrid",
+      updatedAt: null,
+    });
+    expect(warnSpy).toHaveBeenCalledTimes(2);
+    expect(String(warnSpy.mock.calls[0]?.[0])).toContain("settings_corrupted_row_field");
+    expect(String(warnSpy.mock.calls[1]?.[0])).toContain("updated_at");
+  });
+
+  it("returns generic 500 without leaking SQL details when D1 fails on /api/settings", async () => {
+    const cookieVal = await loginAndGetCookie();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const failingEnv = createEnv({
+      DB: createFailingD1Database("SQLITE_CORRUPT: internal secret /tmp/db"),
+    });
+
+    const getRes = await app.fetch(
+      new Request("https://kcal-ledger.example.workers.dev/api/settings", {
+        headers: { Cookie: `${SESSION_COOKIE_NAME}=${cookieVal}` },
+      }),
+      failingEnv,
+    );
+    expect(getRes.status).toBe(500);
+    const getText = await getRes.text();
+    expect(JSON.parse(getText)).toEqual({ error: "Internal server error" });
+    expect(getText).not.toContain("SQLITE_CORRUPT");
+
+    const putRes = await app.fetch(
+      makeSettingsPutRequest(cookieVal, {
+        dailyKcalTarget: 2000,
+        dailyProteinTargetG: 150,
+        dailyCarbsTargetG: 220,
+        dailyFatTargetG: 70,
+        dailyWaterTargetMl: 2000,
+        timezone: "UTC",
+        defaultEstimationMode: "hybrid",
+      }),
+      failingEnv,
+    );
+    expect(putRes.status).toBe(500);
+    const putText = await putRes.text();
+    expect(JSON.parse(putText)).toEqual({ error: "Internal server error" });
+    expect(putText).not.toContain("SQLITE_CORRUPT");
+  });
+
+  async function loginAndGetCookie(): Promise<string> {
+    const loginRes = await app.fetch(makeLoginRequest(OWNER_PASSPHRASE), createEnv());
+    expect(loginRes.status).toBe(200);
+    const cookieVal = extractCookieValue(loginRes.headers.get("Set-Cookie"), SESSION_COOKIE_NAME);
+    expect(cookieVal).toBeTruthy();
+    return cookieVal ?? "";
+  }
+
+  function makeSettingsPutRequest(cookieVal: string, body: unknown): Request {
+    return new Request("https://kcal-ledger.example.workers.dev/api/settings", {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "https://kcal-ledger.example.workers.dev",
+        Cookie: `${SESSION_COOKIE_NAME}=${cookieVal}`,
+      },
+      body: JSON.stringify(body),
+    });
+  }
 });
 
 function handleRow(

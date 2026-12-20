@@ -1,44 +1,16 @@
 import type { AuthStatusResponse, LoginSuccessResponse } from "../../shared/auth.ts";
+import { ApiError, parseErrorResponse } from "./apiError.ts";
 
-export class AuthApiError extends Error {
-  readonly status: number;
-  readonly retryAfterSeconds?: number;
-
+export class AuthApiError extends ApiError {
   constructor(message: string, status: number, retryAfterSeconds?: number) {
-    super(message);
+    super(message, status, retryAfterSeconds);
     this.name = "AuthApiError";
-    this.status = status;
-    this.retryAfterSeconds = retryAfterSeconds;
   }
 }
 
-interface ErrorBody {
-  error?: string;
-  retryAfterSeconds?: number;
-}
-
-async function parseErrorResponse(response: Response): Promise<AuthApiError> {
-  let payload: ErrorBody | null = null;
-  try {
-    payload = (await response.json()) as ErrorBody;
-  } catch {
-    payload = null;
-  }
-
-  const retryHeader = response.headers.get("Retry-After");
-  const retryFromHeader = retryHeader ? Number.parseInt(retryHeader, 10) : Number.NaN;
-  const retryAfterSeconds =
-    typeof payload?.retryAfterSeconds === "number"
-      ? payload.retryAfterSeconds
-      : Number.isFinite(retryFromHeader)
-        ? retryFromHeader
-        : undefined;
-
-  return new AuthApiError(
-    payload?.error ?? `Request failed (${response.status})`,
-    response.status,
-    retryAfterSeconds,
-  );
+async function parseAuthError(response: Response): Promise<AuthApiError> {
+  const error = await parseErrorResponse(response);
+  return new AuthApiError(error.message, error.status, error.retryAfterSeconds);
 }
 
 /**
@@ -50,7 +22,7 @@ export async function fetchAuthStatus(): Promise<AuthStatusResponse> {
     credentials: "same-origin",
   });
   if (!response.ok) {
-    throw await parseErrorResponse(response);
+    throw await parseAuthError(response);
   }
   return (await response.json()) as AuthStatusResponse;
 }
@@ -66,7 +38,7 @@ export async function loginOwner(passphrase: string): Promise<LoginSuccessRespon
     body: JSON.stringify({ passphrase }),
   });
   if (!response.ok) {
-    throw await parseErrorResponse(response);
+    throw await parseAuthError(response);
   }
   return (await response.json()) as LoginSuccessResponse;
 }
@@ -82,6 +54,6 @@ export async function logoutOwner(): Promise<void> {
     body: "{}",
   });
   if (!response.ok) {
-    throw await parseErrorResponse(response);
+    throw await parseAuthError(response);
   }
 }
