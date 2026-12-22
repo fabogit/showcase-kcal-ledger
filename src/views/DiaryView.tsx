@@ -27,7 +27,11 @@ import {
 } from "../../shared/nutrition.ts";
 import { ApiError } from "../data/apiError.ts";
 import type { DataRepository } from "../data/repository.ts";
-import { HydrationCard, type FailedQuickAddState } from "./HydrationCard.tsx";
+import {
+  HydrationCard,
+  type FailedQuickAddState,
+  type PendingQuickAddState,
+} from "./HydrationCard.tsx";
 import {
   MealForm,
   createEmptyMealForm,
@@ -181,7 +185,7 @@ export function DiaryView({ repository, onUnauthorized }: DiaryViewProps) {
   const [deletingMealId, setDeletingMealId] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<{ mealId: string; message: string } | null>(null);
 
-  const [quickAddPendingAmount, setQuickAddPendingAmount] = useState<number | null>(null);
+  const [quickAddPending, setQuickAddPending] = useState<PendingQuickAddState | null>(null);
   const [failedQuickAdd, setFailedQuickAdd] = useState<FailedQuickAddState | null>(null);
   const activeQuickAddTokenRef = useRef<number | null>(null);
   const quickAddSeqRef = useRef(0);
@@ -602,7 +606,7 @@ export function DiaryView({ repository, onUnauthorized }: DiaryViewProps) {
     const originNavSeq = requestSeqRef.current;
 
     setFailedQuickAdd(null);
-    setQuickAddPendingAmount(amountMl);
+    setQuickAddPending({ amountMl, entryDate });
     try {
       const created = await repository.createHydration({
         clientRequestId,
@@ -645,7 +649,7 @@ export function DiaryView({ repository, onUnauthorized }: DiaryViewProps) {
         activeQuickAddTokenRef.current = null;
       }
       if (mountedRef.current) {
-        setQuickAddPendingAmount(null);
+        setQuickAddPending(null);
       }
     }
   }
@@ -673,6 +677,9 @@ export function DiaryView({ repository, onUnauthorized }: DiaryViewProps) {
     originDate: string,
     originNavSeq: number,
   ): void {
+    if (!mountedRef.current) {
+      return;
+    }
     setSnapshot((prev) => {
       if (!prev || prev.date !== created.entryDate) {
         return prev;
@@ -697,6 +704,9 @@ export function DiaryView({ repository, onUnauthorized }: DiaryViewProps) {
     originDate: string,
     originNavSeq: number,
   ): void {
+    if (!mountedRef.current) {
+      return;
+    }
     setSnapshot((prev) => {
       if (!prev) {
         return prev;
@@ -730,6 +740,9 @@ export function DiaryView({ repository, onUnauthorized }: DiaryViewProps) {
     originDate: string,
     originNavSeq: number,
   ): void {
+    if (!mountedRef.current) {
+      return;
+    }
     setSnapshot((prev) => {
       if (!prev || prev.date !== originDate) {
         return prev;
@@ -743,6 +756,12 @@ export function DiaryView({ repository, onUnauthorized }: DiaryViewProps) {
       return;
     }
     setStatusBanner({ message: `Deleted ${deleted.amountMl} ml entry.` });
+  }
+
+  function handleHydrationUnauthorized(): void {
+    if (mountedRef.current && onUnauthorized) {
+      onUnauthorized();
+    }
   }
 
   const groupedMeals = useMemo(() => {
@@ -942,7 +961,7 @@ export function DiaryView({ repository, onUnauthorized }: DiaryViewProps) {
         waterTargetMl={summary.waterTargetMl}
         timeZone={settings.timezone}
         repository={repository}
-        quickAddPendingAmount={quickAddPendingAmount}
+        quickAddPending={quickAddPending}
         failedQuickAdd={failedQuickAdd}
         onQuickAdd={handleQuickAdd}
         onRetryQuickAdd={handleRetryQuickAdd}
@@ -951,7 +970,7 @@ export function DiaryView({ repository, onUnauthorized }: DiaryViewProps) {
         onHydrationCreated={handleHydrationCreated}
         onHydrationUpdated={handleHydrationUpdated}
         onHydrationDeleted={handleHydrationDeleted}
-        onUnauthorized={onUnauthorized}
+        onUnauthorized={onUnauthorized ? handleHydrationUnauthorized : undefined}
       />
 
       <section className="m3-card stack-md" aria-labelledby="diary-meals-heading">

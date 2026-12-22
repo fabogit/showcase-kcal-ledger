@@ -750,9 +750,11 @@ describe("DiaryView UI seam", () => {
       expect(screen.getByLabelText("Diary date")).toHaveValue("2026-06-14");
     });
 
-    // Lock must STILL be active on the new date while the request is in flight.
-    expect(screen.getByRole("button", { name: "Adding 250 ml..." })).toBeDisabled();
+    // Lock must STILL be active on the new date while Day A's request is in flight,
+    // without misleadingly labeling Day B as "Adding 250 ml...".
+    expect(screen.getByRole("button", { name: "+250 ml" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "+500 ml" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Adding 250 ml..." })).not.toBeInTheDocument();
 
     // Resolving the stale 2026-06-15 quick-add must NOT mutate 2026-06-14 totals or status banner.
     resolveQuickAdd(
@@ -776,6 +778,7 @@ describe("DiaryView UI seam", () => {
     const createHydration = vi
       .fn<DataRepository["createHydration"]>()
       .mockRejectedValueOnce(new TypeError("Offline"))
+      .mockRejectedValueOnce(new TypeError("Still offline"))
       .mockImplementationOnce(async (input) =>
         makeHydration({
           id: "custom-1",
@@ -817,6 +820,16 @@ describe("DiaryView UI seam", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(/Unable to save hydration/i);
     const failedKey = createHydration.mock.calls[0]?.[0].clientRequestId;
 
+    // Clicking Retry without editing fields must preserve the exact clientRequestId, amount, and date.
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Unable to save hydration/i);
+    expect(createHydration.mock.calls[1]?.[0]).toMatchObject({
+      clientRequestId: failedKey,
+      entryDate: "2026-06-15",
+      amountMl: 350,
+      source: "manual",
+    });
+
     // Modifying date rotates idempotency key and logs to 2026-06-14 (cross-date).
     const dateInput = screen.getByLabelText("Hydration date");
     await user.clear(dateInput);
@@ -826,12 +839,12 @@ describe("DiaryView UI seam", () => {
     expect(await screen.findByRole("status")).toHaveTextContent("Saved 350 ml to 2026-06-14.");
     expect(screen.getByRole("button", { name: "View 2026-06-14" })).toBeInTheDocument();
     expect(screen.getByText("0 / 2000 ml")).toBeInTheDocument();
-    expect(createHydration.mock.calls[1]?.[0]).toMatchObject({
+    expect(createHydration.mock.calls[2]?.[0]).toMatchObject({
       entryDate: "2026-06-14",
       amountMl: 350,
       source: "manual",
     });
-    expect(createHydration.mock.calls[1]?.[0].clientRequestId).not.toBe(failedKey);
+    expect(createHydration.mock.calls[2]?.[0].clientRequestId).not.toBe(failedKey);
   });
 
   it("expands collapsible list with readable source chips & unique accessible labels, edits preserving loggedAt, moves across dates, and deletes last entry resetting collapse", async () => {

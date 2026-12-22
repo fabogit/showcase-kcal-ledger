@@ -140,11 +140,15 @@ describe("shared hydration Zod v4 schemas", () => {
     );
     expect(normalizedUpdate.loggedAt).toBe("2026-06-15T08:00:00.000Z");
 
+    if (!normalizedCreate.loggedAt) {
+      throw new Error("Expected canonical loggedAt");
+    }
+
     expect(
       compareHydrationEntries(
         {
           id: "earlier",
-          loggedAt: normalizedCreate.loggedAt as string,
+          loggedAt: normalizedCreate.loggedAt,
           createdAt: "2026-06-15T08:00:00.000Z",
         },
         {

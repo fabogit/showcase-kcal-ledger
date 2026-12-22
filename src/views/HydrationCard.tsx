@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   CreateHydrationRequestSchema,
+  HYDRATION_AMOUNT_MAX_ML,
+  HYDRATION_AMOUNT_MIN_ML,
   HYDRATION_FIELDS,
   UpdateHydrationRequestSchema,
   extractHydrationFieldErrors,
@@ -22,6 +24,11 @@ export interface FailedQuickAddState {
   clientRequestId: string;
 }
 
+export interface PendingQuickAddState {
+  amountMl: number;
+  entryDate: string;
+}
+
 export interface HydrationCardProps {
   date: string;
   entries: HydrationEntry[];
@@ -29,7 +36,7 @@ export interface HydrationCardProps {
   waterTargetMl: number;
   timeZone: string;
   repository: DataRepository;
-  quickAddPendingAmount: number | null;
+  quickAddPending: PendingQuickAddState | null;
   failedQuickAdd: FailedQuickAddState | null;
   onQuickAdd: (amountMl: number) => Promise<void>;
   onRetryQuickAdd: () => Promise<void>;
@@ -80,7 +87,7 @@ export function HydrationCard({
   waterTargetMl,
   timeZone,
   repository,
-  quickAddPendingAmount,
+  quickAddPending,
   failedQuickAdd,
   onQuickAdd,
   onRetryQuickAdd,
@@ -92,6 +99,10 @@ export function HydrationCard({
   onUnauthorized,
 }: HydrationCardProps) {
   const [listExpanded, setListExpanded] = useState(false);
+
+  if (entries.length === 0 && listExpanded) {
+    setListExpanded(false);
+  }
 
   const [customOpen, setCustomOpen] = useState(false);
   const [customAmount, setCustomAmount] = useState("250");
@@ -124,7 +135,7 @@ export function HydrationCard({
   }, []);
 
   const isListExpanded = listExpanded && entries.length > 0;
-  const quickAddBusy = quickAddPendingAmount !== null;
+  const quickAddBusy = quickAddPending !== null;
 
   function canUpdateLocalState(originNavSeq: number): boolean {
     return mountedRef.current && getNavSeq() === originNavSeq;
@@ -181,9 +192,9 @@ export function HydrationCard({
       clientErrors.amountMl = parsedAmount.error;
     } else if (
       parsedAmount.value !== undefined &&
-      (parsedAmount.value < 1 || parsedAmount.value > 10000)
+      (parsedAmount.value < HYDRATION_AMOUNT_MIN_ML || parsedAmount.value > HYDRATION_AMOUNT_MAX_ML)
     ) {
-      clientErrors.amountMl = "Amount must be between 1 and 10000 ml.";
+      clientErrors.amountMl = `Amount must be between ${HYDRATION_AMOUNT_MIN_ML} and ${HYDRATION_AMOUNT_MAX_ML} ml.`;
     }
     if (!isValidIsoDate(customDate)) {
       clientErrors.entryDate = "Enter a valid calendar date in YYYY-MM-DD format.";
@@ -308,9 +319,9 @@ export function HydrationCard({
       clientErrors.amountMl = parsedAmount.error;
     } else if (
       parsedAmount.value !== undefined &&
-      (parsedAmount.value < 1 || parsedAmount.value > 10000)
+      (parsedAmount.value < HYDRATION_AMOUNT_MIN_ML || parsedAmount.value > HYDRATION_AMOUNT_MAX_ML)
     ) {
-      clientErrors.amountMl = "Amount must be between 1 and 10000 ml.";
+      clientErrors.amountMl = `Amount must be between ${HYDRATION_AMOUNT_MIN_ML} and ${HYDRATION_AMOUNT_MAX_ML} ml.`;
     }
     if (!isValidIsoDate(editDate)) {
       clientErrors.entryDate = "Enter a valid calendar date in YYYY-MM-DD format.";
@@ -351,9 +362,6 @@ export function HydrationCard({
 
       setEditingId(null);
       setEditCanRetry(false);
-      if (updated.entryDate !== originDate && entries.length <= 1) {
-        setListExpanded(false);
-      }
     } catch (error) {
       if (error instanceof ApiError && error.status === 401 && onUnauthorized) {
         onUnauthorized();
@@ -396,9 +404,6 @@ export function HydrationCard({
       }
 
       setConfirmDeleteId(null);
-      if (entries.length <= 1) {
-        setListExpanded(false);
-      }
     } catch (error) {
       if (error instanceof ApiError && error.status === 401 && onUnauthorized) {
         onUnauthorized();
@@ -469,7 +474,9 @@ export function HydrationCard({
               void onQuickAdd(amount);
             }}
           >
-            {quickAddPendingAmount === amount ? `Adding ${amount} ml...` : `+${amount} ml`}
+            {quickAddPending?.amountMl === amount && quickAddPending.entryDate === date
+              ? `Adding ${amount} ml...`
+              : `+${amount} ml`}
           </button>
         ))}
 
