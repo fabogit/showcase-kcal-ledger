@@ -1,3 +1,4 @@
+import { asc, eq } from "drizzle-orm";
 import {
   HydrationEntrySchema,
   normalizeCreateHydrationPayload,
@@ -6,64 +7,38 @@ import {
   type ParsedCreateHydrationRequest,
   type ParsedUpdateHydrationRequest,
 } from "../shared/hydration.ts";
-
-const HYDRATION_COLUMNS = `id,
-  client_request_id,
-  entry_date,
-  logged_at,
-  amount_ml,
-  source,
-  created_at,
-  updated_at`;
-
-const SELECT_HYDRATION_BY_DATE_SQL = `SELECT ${HYDRATION_COLUMNS}
-FROM hydration_entries
-WHERE entry_date = ?
-ORDER BY logged_at ASC, created_at ASC, id ASC`;
-
-const SELECT_HYDRATION_BY_CLIENT_REQUEST_ID_SQL = `SELECT ${HYDRATION_COLUMNS}
-FROM hydration_entries
-WHERE client_request_id = ?`;
-
-const INSERT_HYDRATION_IDEMPOTENT_SQL = `INSERT INTO hydration_entries (
-  id,
-  client_request_id,
-  entry_date,
-  logged_at,
-  amount_ml,
-  source,
-  created_at,
-  updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT(client_request_id) DO NOTHING
-RETURNING ${HYDRATION_COLUMNS}`;
-
-const DELETE_HYDRATION_BY_ID_SQL = `DELETE FROM hydration_entries WHERE id = ? RETURNING id`;
+import { createDb, type AppDb } from "./db/client.ts";
+import { hydrationEntries } from "./db/schema.ts";
 
 /**
- * Prepares the ordered Hydration Entries query for a single Diary Day inside a D1 batch read.
+ * Builds the ordered Hydration Entries query for a single Diary Day inside a Drizzle D1 batch read.
  */
-export function prepareHydrationByDateStatement(
-  db: D1Database,
-  entryDate: string,
-): D1PreparedStatement {
-  return db.prepare(SELECT_HYDRATION_BY_DATE_SQL).bind(entryDate);
+export function buildHydrationByDateQuery(db: AppDb, entryDate: string) {
+  return db
+    .select()
+    .from(hydrationEntries)
+    .where(eq(hydrationEntries.entryDate, entryDate))
+    .orderBy(
+      asc(hydrationEntries.loggedAt),
+      asc(hydrationEntries.createdAt),
+      asc(hydrationEntries.id),
+    );
 }
 
 /**
- * Validates and maps a raw D1 hydration_entries row into a domain HydrationEntry.
+ * Validates and maps a Drizzle hydration_entries row into a domain HydrationEntry.
  * Throws on corruption (never coercing to 0 ml) and logs structural diagnostics only.
  */
 export function parseHydrationEntryRow(row: Record<string, unknown>): HydrationEntry {
   const candidate = {
     id: row.id,
-    clientRequestId: row.client_request_id,
-    entryDate: row.entry_date,
-    loggedAt: row.logged_at,
-    amountMl: row.amount_ml,
+    clientRequestId: row.clientRequestId,
+    entryDate: row.entryDate,
+    loggedAt: row.loggedAt,
+    amountMl: row.amountMl,
     source: row.source,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
   };
 
   const parsed = HydrationEntrySchema.safeParse(candidate);
@@ -97,29 +72,32 @@ export async function createHydrationEntry(
   const normalized = normalizeCreateHydrationPayload(input);
   const id = crypto.randomUUID();
   const loggedAt = normalized.loggedAt ?? nowIso;
+  const drizzleDb = createDb(db);
 
-  const inserted = await db
-    .prepare(INSERT_HYDRATION_IDEMPOTENT_SQL)
-    .bind(
+  const [inserted] = await drizzleDb
+    .insert(hydrationEntries)
+    .values({
       id,
-      normalized.clientRequestId,
-      normalized.entryDate,
+      clientRequestId: normalized.clientRequestId,
+      entryDate: normalized.entryDate,
       loggedAt,
-      normalized.amountMl,
-      normalized.source,
-      nowIso,
-      nowIso,
-    )
-    .first<Record<string, unknown>>();
+      amountMl: normalized.amountMl,
+      source: normalized.source,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    })
+    .onConflictDoNothing({ target: hydrationEntries.clientRequestId })
+    .returning();
 
   if (inserted) {
     return { hydration: parseHydrationEntryRow(inserted), created: true };
   }
 
-  const existing = await db
-    .prepare(SELECT_HYDRATION_BY_CLIENT_REQUEST_ID_SQL)
-    .bind(normalized.clientRequestId)
-    .first<Record<string, unknown>>();
+  const existing = await drizzleDb
+    .select()
+    .from(hydrationEntries)
+    .where(eq(hydrationEntries.clientRequestId, normalized.clientRequestId))
+    .get();
 
   if (!existing) {
     return { conflictDeleted: true };
@@ -129,7 +107,8 @@ export async function createHydrationEntry(
 }
 
 /**
- * Updates mutable fields on a Hydration Entry using a strict hardcoded column allowlist.
+ * Updates mutable fields on a Hydration Entry using a strict allowlist.
+ * Always sets updatedAt so an empty patch object cannot trigger Drizzle's "No values to set" error.
  * Returns null if no entry exists for the given id.
  */
 export async function updateHydrationEntry(
@@ -139,35 +118,25 @@ export async function updateHydrationEntry(
   nowIso: string = new Date().toISOString(),
 ): Promise<HydrationEntry | null> {
   const normalized = normalizeUpdateHydrationPayload(input);
-  const assignments: string[] = [];
-  const params: Array<string | number> = [];
+  const patch: Partial<typeof hydrationEntries.$inferInsert> & { updatedAt: string } = {
+    updatedAt: nowIso,
+  };
 
   if (normalized.amountMl !== undefined) {
-    assignments.push("amount_ml = ?");
-    params.push(normalized.amountMl);
+    patch.amountMl = normalized.amountMl;
   }
   if (normalized.entryDate !== undefined) {
-    assignments.push("entry_date = ?");
-    params.push(normalized.entryDate);
+    patch.entryDate = normalized.entryDate;
   }
   if (normalized.loggedAt !== undefined) {
-    assignments.push("logged_at = ?");
-    params.push(normalized.loggedAt);
+    patch.loggedAt = normalized.loggedAt;
   }
 
-  assignments.push("updated_at = ?");
-  params.push(nowIso);
-  params.push(id);
-
-  const sql = `UPDATE hydration_entries
-SET ${assignments.join(", ")}
-WHERE id = ?
-RETURNING ${HYDRATION_COLUMNS}`;
-
-  const updated = await db
-    .prepare(sql)
-    .bind(...params)
-    .first<Record<string, unknown>>();
+  const [updated] = await createDb(db)
+    .update(hydrationEntries)
+    .set(patch)
+    .where(eq(hydrationEntries.id, id))
+    .returning();
 
   if (!updated) {
     return null;
@@ -180,6 +149,9 @@ RETURNING ${HYDRATION_COLUMNS}`;
  * Deletes a Hydration Entry by id and returns true when a row was removed.
  */
 export async function deleteHydrationEntry(db: D1Database, id: string): Promise<boolean> {
-  const deleted = await db.prepare(DELETE_HYDRATION_BY_ID_SQL).bind(id).first<{ id: string }>();
+  const [deleted] = await createDb(db)
+    .delete(hydrationEntries)
+    .where(eq(hydrationEntries.id, id))
+    .returning({ id: hydrationEntries.id });
   return Boolean(deleted);
 }

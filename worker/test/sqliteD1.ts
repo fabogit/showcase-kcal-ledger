@@ -99,10 +99,10 @@ class SqliteD1PreparedStatement implements D1PreparedStatement {
   async raw<T = unknown[]>(options?: { columnNames?: false }): Promise<T[]>;
   async raw<T = unknown[]>(options?: { columnNames?: boolean }): Promise<[string[], ...T[]] | T[]> {
     const stmt = this.#db.prepare(this.#query);
-    const rows = stmt.all(...this.#params) as Record<string, unknown>[];
-    const columns = stmt.columns().map((col) => col.name);
-    const values = rows.map((row) => columns.map((col) => row[col]) as T);
+    stmt.setReturnArrays(true);
+    const values = stmt.all(...this.#params) as T[];
     if (options?.columnNames) {
+      const columns = stmt.columns().map((col) => col.name);
       return [columns, ...values];
     }
     return values;
@@ -128,11 +128,19 @@ class SqliteD1PreparedStatement implements D1PreparedStatement {
         results: normalizeRows<T>(rows),
       };
     }
+    const before = this.#db.prepare("SELECT total_changes() AS tc").get() as
+      | { tc: number | bigint }
+      | undefined;
+    const totalBefore = Number(before?.tc ?? 0);
     const result = stmt.run(...this.#params);
+    const after = this.#db.prepare("SELECT total_changes() AS tc").get() as
+      | { tc: number | bigint }
+      | undefined;
+    const totalDelta = Number(after?.tc ?? 0) - totalBefore;
     const changes = Number(result.changes);
     return {
       success: true,
-      meta: createMeta(changes, Number(result.lastInsertRowid), 0, changes),
+      meta: createMeta(changes, Number(result.lastInsertRowid), 0, totalDelta),
       results: [],
     };
   }
