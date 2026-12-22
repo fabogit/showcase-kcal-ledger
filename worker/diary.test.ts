@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import type { MealEntry } from "../shared/diary.ts";
 import { hashPassphrase } from "./auth/crypto.ts";
 import { SESSION_COOKIE_NAME } from "./auth/session.ts";
+import { createMealEntry, updateMealEntry } from "./diary.ts";
 import type { AppBindings } from "./env.ts";
 import { createApp } from "./index.ts";
 import {
@@ -529,6 +530,21 @@ describe("Worker diary and manual meals HTTP boundary seam", () => {
   it("returns 409 Conflict when an idempotent retry conflicts and the row is deleted before follow-up SELECT", async () => {
     const cookieVal = await loginAndGetCookie();
 
+    let rawCalls = 0;
+    async function raceRaw<T = unknown[]>(options: {
+      columnNames: true;
+    }): Promise<[string[], ...T[]]>;
+    async function raceRaw<T = unknown[]>(options?: { columnNames?: false }): Promise<T[]>;
+    async function raceRaw<T = unknown[]>(options?: {
+      columnNames?: boolean;
+    }): Promise<[string[], ...T[]] | T[]> {
+      rawCalls += 1;
+      if (options?.columnNames) {
+        return [[]];
+      }
+      return [];
+    }
+
     const nullFirstStatement: D1PreparedStatement = {
       bind() {
         return nullFirstStatement;
@@ -566,9 +582,7 @@ describe("Worker diary and manual meals HTTP boundary seam", () => {
           results: [],
         };
       },
-      async raw() {
-        throw new Error("Unexpected raw() call in race stub");
-      },
+      raw: raceRaw,
     };
 
     const raceDb: D1Database = {
@@ -609,9 +623,171 @@ describe("Worker diary and manual meals HTTP boundary seam", () => {
       createEnv({ DB: raceDb }),
     );
     expect(res.status).toBe(409);
+    expect(rawCalls).toBe(2);
     expect(res.headers.get("Cache-Control")).toBe("no-store");
     await expect(res.json()).resolves.toEqual({
       error: "Meal entry was deleted concurrently during retry.",
     });
+  });
+
+  it("clears nullable mealSlot and assumption with explicit null while skipping undefined on PATCH", async () => {
+    const cookieVal = await loginAndGetCookie();
+    const createRes = await app.fetch(
+      authedRequest("/api/meals", cookieVal, {
+        method: "POST",
+        body: JSON.stringify({
+          clientRequestId: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+          entryDate: "2026-06-15",
+          loggedAt: "2026-06-15T12:00:00.000Z",
+          mealSlot: "lunch",
+          name: "Chicken salad",
+          kcal: 420,
+          proteinG: 35,
+          carbsG: 18,
+          fatG: 22,
+          assumption: "180 g grilled chicken",
+          rawInput: "chicken salad for lunch",
+        }),
+      }),
+      createEnv(),
+    );
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as MealEntry;
+
+    const patchRes = await app.fetch(
+      authedRequest(`/api/meals/${created.id}`, cookieVal, {
+        method: "PATCH",
+        body: JSON.stringify({ mealSlot: null, assumption: null }),
+      }),
+      createEnv(),
+    );
+    expect(patchRes.status).toBe(200);
+    const patched = (await patchRes.json()) as MealEntry;
+    expect(patched.mealSlot).toBeNull();
+    expect(patched.assumption).toBeNull();
+    expect(patched.name).toBe("Chicken salad");
+    expect(patched.kcal).toBe(420);
+    expect(patched.proteinG).toBe(35);
+    expect(patched.carbsG).toBe(18);
+    expect(patched.fatG).toBe(22);
+    expect(patched.loggedAt).toBe("2026-06-15T12:00:00.000Z");
+    expect(patched.rawInput).toBe("chicken salad for lunch");
+  });
+
+  it("handles direct empty or all-undefined updateMealEntry calls without throwing No values to set", async () => {
+    const created = await createMealEntry(
+      dbHandle.db,
+      {
+        clientRequestId: "ffffffff-ffff-4fff-8fff-ffffffffffff",
+        entryDate: "2026-06-15",
+        loggedAt: "2026-06-15T08:00:00.000Z",
+        mealSlot: "breakfast",
+        name: "Yogurt",
+        kcal: 150,
+        proteinG: 15,
+        carbsG: 12,
+        fatG: 4,
+        source: "user",
+        assumption: "170 g cup",
+        rawInput: null,
+      },
+      "2026-06-15T08:00:00.000Z",
+    );
+    if ("conflictDeleted" in created) {
+      throw new Error("Expected created meal entry");
+    }
+
+    const emptyUpdated = await updateMealEntry(
+      dbHandle.db,
+      created.meal.id,
+      {},
+      "2026-06-15T09:00:00.000Z",
+    );
+    expect(emptyUpdated).toEqual({
+      ...created.meal,
+      updatedAt: "2026-06-15T09:00:00.000Z",
+    });
+
+    const undefinedUpdated = await updateMealEntry(
+      dbHandle.db,
+      created.meal.id,
+      { name: undefined, mealSlot: undefined, assumption: undefined },
+      "2026-06-15T10:00:00.000Z",
+    );
+    expect(undefinedUpdated).toEqual({
+      ...created.meal,
+      updatedAt: "2026-06-15T10:00:00.000Z",
+    });
+  });
+
+  it("executes getDailyDiary entry reads in a single db.batch() call for populated, NULL, and empty days", async () => {
+    const cookieVal = await loginAndGetCookie();
+
+    const mealWithNulls = await app.fetch(
+      authedRequest("/api/meals", cookieVal, {
+        method: "POST",
+        body: JSON.stringify({
+          clientRequestId: "12121212-1212-4121-8121-121212121212",
+          entryDate: "2026-06-15",
+          loggedAt: "2026-06-15T07:00:00.000Z",
+          mealSlot: null,
+          name: "Black coffee",
+          kcal: 5,
+          proteinG: 0,
+          carbsG: 1,
+          fatG: 0,
+          assumption: null,
+          rawInput: null,
+        }),
+      }),
+      createEnv(),
+    );
+    expect(mealWithNulls.status).toBe(201);
+
+    const hydRes = await app.fetch(
+      authedRequest("/api/hydration", cookieVal, {
+        method: "POST",
+        body: JSON.stringify({
+          clientRequestId: "34343434-3434-4343-8343-343434343434",
+          entryDate: "2026-06-15",
+          loggedAt: "2026-06-15T07:30:00.000Z",
+          amountMl: 300,
+          source: "quick_add",
+        }),
+      }),
+      createEnv(),
+    );
+    expect(hydRes.status).toBe(201);
+
+    const batchSpy = vi.spyOn(dbHandle.db, "batch");
+
+    const populatedRes = await app.fetch(
+      authedRequest("/api/diary?date=2026-06-15", cookieVal),
+      createEnv(),
+    );
+    expect(populatedRes.status).toBe(200);
+    expect(batchSpy).toHaveBeenCalledTimes(1);
+    const populatedBody = (await populatedRes.json()) as {
+      meals: MealEntry[];
+      hydration: Array<{ amountMl: number }>;
+    };
+    expect(populatedBody.meals).toHaveLength(1);
+    expect(populatedBody.meals[0]?.mealSlot).toBeNull();
+    expect(populatedBody.meals[0]?.assumption).toBeNull();
+    expect(populatedBody.meals[0]?.rawInput).toBeNull();
+    expect(populatedBody.hydration).toHaveLength(1);
+    expect(populatedBody.hydration[0]?.amountMl).toBe(300);
+
+    batchSpy.mockClear();
+
+    const emptyRes = await app.fetch(
+      authedRequest("/api/diary?date=2026-06-16", cookieVal),
+      createEnv(),
+    );
+    expect(emptyRes.status).toBe(200);
+    expect(batchSpy).toHaveBeenCalledTimes(1);
+    const emptyBody = (await emptyRes.json()) as { meals: MealEntry[]; hydration: unknown[] };
+    expect(emptyBody.meals).toEqual([]);
+    expect(emptyBody.hydration).toEqual([]);
   });
 });

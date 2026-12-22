@@ -4,6 +4,7 @@ import type { HydrationEntry } from "../shared/hydration.ts";
 import { hashPassphrase } from "./auth/crypto.ts";
 import { SESSION_COOKIE_NAME } from "./auth/session.ts";
 import type { AppBindings } from "./env.ts";
+import { createHydrationEntry, updateHydrationEntry } from "./hydration.ts";
 import { createApp } from "./index.ts";
 import {
   createFailingD1Database,
@@ -555,6 +556,21 @@ describe("Worker hydration HTTP boundary seam", () => {
   it("returns 409 Conflict when an idempotent hydration retry conflicts and the row is deleted before follow-up SELECT", async () => {
     const cookieVal = await loginAndGetCookie();
 
+    let rawCalls = 0;
+    async function raceRaw<T = unknown[]>(options: {
+      columnNames: true;
+    }): Promise<[string[], ...T[]]>;
+    async function raceRaw<T = unknown[]>(options?: { columnNames?: false }): Promise<T[]>;
+    async function raceRaw<T = unknown[]>(options?: {
+      columnNames?: boolean;
+    }): Promise<[string[], ...T[]] | T[]> {
+      rawCalls += 1;
+      if (options?.columnNames) {
+        return [[]];
+      }
+      return [];
+    }
+
     const nullFirstStatement: D1PreparedStatement = {
       bind() {
         return nullFirstStatement;
@@ -592,9 +608,7 @@ describe("Worker hydration HTTP boundary seam", () => {
           results: [],
         };
       },
-      async raw() {
-        throw new Error("Unexpected raw() call in race stub");
-      },
+      raw: raceRaw,
     };
 
     const raceDb: D1Database = {
@@ -632,9 +646,49 @@ describe("Worker hydration HTTP boundary seam", () => {
       createEnv({ DB: raceDb }),
     );
     expect(res.status).toBe(409);
+    expect(rawCalls).toBe(2);
     expect(res.headers.get("Cache-Control")).toBe("no-store");
     await expect(res.json()).resolves.toEqual({
       error: "Hydration entry was deleted concurrently during retry.",
+    });
+  });
+
+  it("handles direct empty or all-undefined updateHydrationEntry calls without throwing No values to set", async () => {
+    const created = await createHydrationEntry(
+      dbHandle.db,
+      {
+        clientRequestId: "56565656-5656-4565-8565-565656565656",
+        entryDate: "2026-06-15",
+        loggedAt: "2026-06-15T08:00:00.000Z",
+        amountMl: 350,
+        source: "manual",
+      },
+      "2026-06-15T08:00:00.000Z",
+    );
+    if ("conflictDeleted" in created) {
+      throw new Error("Expected created hydration entry");
+    }
+
+    const emptyUpdated = await updateHydrationEntry(
+      dbHandle.db,
+      created.hydration.id,
+      {},
+      "2026-06-15T09:00:00.000Z",
+    );
+    expect(emptyUpdated).toEqual({
+      ...created.hydration,
+      updatedAt: "2026-06-15T09:00:00.000Z",
+    });
+
+    const undefinedUpdated = await updateHydrationEntry(
+      dbHandle.db,
+      created.hydration.id,
+      { amountMl: undefined, entryDate: undefined, loggedAt: undefined },
+      "2026-06-15T10:00:00.000Z",
+    );
+    expect(undefinedUpdated).toEqual({
+      ...created.hydration,
+      updatedAt: "2026-06-15T10:00:00.000Z",
     });
   });
 });

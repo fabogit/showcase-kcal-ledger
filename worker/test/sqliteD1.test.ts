@@ -299,4 +299,87 @@ describe("createTestD1Database multi-migration and RETURNING metadata seam", () 
       .all<{ id: string; val: number }>();
     expect(remaining.results).toEqual([]);
   });
+
+  it("reports accurate rows_written including FK cascade updates on non-RETURNING stmt.run()", async () => {
+    await handle.db.exec(
+      `CREATE TABLE test_run_parents (id TEXT PRIMARY KEY);
+       CREATE TABLE test_run_children (
+         id TEXT PRIMARY KEY,
+         parent_id TEXT REFERENCES test_run_parents(id) ON DELETE SET NULL
+       );`,
+    );
+
+    await handle.db.prepare("INSERT INTO test_run_parents (id) VALUES (?)").bind("p1").run();
+    await handle.db
+      .prepare("INSERT INTO test_run_children (id, parent_id) VALUES (?, ?), (?, ?)")
+      .bind("c1", "p1", "c2", "p1")
+      .run();
+
+    const deleted = await handle.db
+      .prepare("DELETE FROM test_run_parents WHERE id = ?")
+      .bind("p1")
+      .run();
+
+    expect(deleted.results).toEqual([]);
+    expect(deleted.meta.changes).toBe(1);
+    expect(deleted.meta.rows_written).toBe(3);
+    expect(deleted.meta.changed_db).toBe(true);
+  });
+
+  it("uses true array-mode extraction in raw() for duplicate-column SELECT/JOIN projections and 0-row sets", async () => {
+    await handle.db.exec(`
+      CREATE TABLE raw_left (id TEXT PRIMARY KEY, val TEXT NOT NULL);
+      CREATE TABLE raw_right (id TEXT PRIMARY KEY, left_id TEXT NOT NULL, val TEXT);
+    `);
+    await handle.db
+      .prepare("INSERT INTO raw_left (id, val) VALUES (?, ?)")
+      .bind("l1", "left")
+      .run();
+    await handle.db
+      .prepare("INSERT INTO raw_right (id, left_id, val) VALUES (?, ?, ?)")
+      .bind("r1", "l1", null)
+      .run();
+
+    const literalDup = await handle.db
+      .prepare("SELECT 1 AS id, 2 AS id, NULL AS note")
+      .raw<[number, number, string | null]>();
+    expect(literalDup).toEqual([[1, 2, null]]);
+
+    const literalDupCols = await handle.db
+      .prepare("SELECT 1 AS id, 2 AS id, NULL AS note")
+      .raw<[number, number, string | null]>({ columnNames: true });
+    expect(literalDupCols).toEqual([
+      ["id", "id", "note"],
+      [1, 2, null],
+    ]);
+
+    const joinDup = await handle.db
+      .prepare(
+        "SELECT l.id, r.id, l.val, r.val FROM raw_left l JOIN raw_right r ON r.left_id = l.id",
+      )
+      .raw<[string, string, string, string | null]>();
+    expect(joinDup).toEqual([["l1", "r1", "left", null]]);
+
+    const joinDupCols = await handle.db
+      .prepare(
+        "SELECT l.id, r.id, l.val, r.val FROM raw_left l JOIN raw_right r ON r.left_id = l.id",
+      )
+      .raw<[string, string, string, string | null]>({ columnNames: true });
+    expect(joinDupCols).toEqual([
+      ["id", "id", "val", "val"],
+      ["l1", "r1", "left", null],
+    ]);
+
+    const emptyRows = await handle.db
+      .prepare("SELECT id, val FROM raw_left WHERE id = ?")
+      .bind("missing")
+      .raw();
+    expect(emptyRows).toEqual([]);
+
+    const emptyWithCols = await handle.db
+      .prepare("SELECT id, val FROM raw_left WHERE id = ?")
+      .bind("missing")
+      .raw({ columnNames: true });
+    expect(emptyWithCols).toEqual([["id", "val"]]);
+  });
 });
