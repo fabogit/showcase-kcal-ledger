@@ -21,6 +21,7 @@ describe("createTestD1Database multi-migration and RETURNING metadata seam", () 
 
     expect(tablesResult.results.map((row) => row.name)).toEqual([
       "auth_rate_limits",
+      "hydration_entries",
       "meal_entries",
       "user_settings",
     ]);
@@ -34,6 +35,129 @@ describe("createTestD1Database multi-migration and RETURNING metadata seam", () 
     expect(indexesResult.results.map((row) => row.name)).toContain(
       "idx_meal_entries_entry_date_logged_at",
     );
+
+    const hydrationIndexesResult = await handle.db
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'hydration_entries' AND name NOT LIKE 'sqlite_%'",
+      )
+      .all<{ name: string }>();
+
+    expect(hydrationIndexesResult.results.map((row) => row.name)).toContain(
+      "idx_hydration_entries_entry_date_logged_at",
+    );
+  });
+
+  it("enforces hydration_entries CHECK constraints including typeof(amount_ml) = 'integer' and UNIQUE client_request_id", async () => {
+    const insertSql = `INSERT INTO hydration_entries (
+      id, client_request_id, entry_date, logged_at, amount_ml, source, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`;
+
+    await handle.db
+      .prepare(insertSql)
+      .bind(
+        "hyd-1",
+        "req-hyd-1",
+        "2026-06-15",
+        "2026-06-15T08:00:00.000Z",
+        250,
+        "quick_add",
+        "2026-06-15T08:00:00.000Z",
+        "2026-06-15T08:00:00.000Z",
+      )
+      .run();
+
+    const invalidCases: Array<[string, string, string, string, unknown, string, string, string]> = [
+      [
+        "hyd-zero",
+        "req-zero",
+        "2026-06-15",
+        "2026-06-15T08:00:00.000Z",
+        0,
+        "manual",
+        "2026-06-15T08:00:00.000Z",
+        "2026-06-15T08:00:00.000Z",
+      ],
+      [
+        "hyd-neg",
+        "req-neg",
+        "2026-06-15",
+        "2026-06-15T08:00:00.000Z",
+        -1,
+        "manual",
+        "2026-06-15T08:00:00.000Z",
+        "2026-06-15T08:00:00.000Z",
+      ],
+      [
+        "hyd-over",
+        "req-over",
+        "2026-06-15",
+        "2026-06-15T08:00:00.000Z",
+        10001,
+        "manual",
+        "2026-06-15T08:00:00.000Z",
+        "2026-06-15T08:00:00.000Z",
+      ],
+      [
+        "hyd-float",
+        "req-float",
+        "2026-06-15",
+        "2026-06-15T08:00:00.000Z",
+        250.5,
+        "manual",
+        "2026-06-15T08:00:00.000Z",
+        "2026-06-15T08:00:00.000Z",
+      ],
+      [
+        "hyd-src",
+        "req-src",
+        "2026-06-15",
+        "2026-06-15T08:00:00.000Z",
+        250,
+        "ai",
+        "2026-06-15T08:00:00.000Z",
+        "2026-06-15T08:00:00.000Z",
+      ],
+      [
+        "hyd-date",
+        "req-date",
+        "2026/06/15",
+        "2026-06-15T08:00:00.000Z",
+        250,
+        "manual",
+        "2026-06-15T08:00:00.000Z",
+        "2026-06-15T08:00:00.000Z",
+      ],
+      [
+        "hyd-updated",
+        "req-updated",
+        "2026-06-15",
+        "2026-06-15T08:00:00.000Z",
+        250,
+        "manual",
+        "2026-06-15T08:00:00.000Z",
+        "",
+      ],
+      [
+        "hyd-dup-req",
+        "req-hyd-1",
+        "2026-06-15",
+        "2026-06-15T08:05:00.000Z",
+        500,
+        "quick_add",
+        "2026-06-15T08:05:00.000Z",
+        "2026-06-15T08:05:00.000Z",
+      ],
+    ];
+
+    for (const params of invalidCases) {
+      await expect(
+        handle.db
+          .prepare(insertSql)
+          .bind(...params)
+          .run(),
+        `expected rejection for ${params[0]}`,
+      ).rejects.toThrow(/CONSTRAINT/i);
+    }
   });
 
   it("enforces PRAGMA foreign_keys = ON and cascades ON DELETE SET NULL", async () => {

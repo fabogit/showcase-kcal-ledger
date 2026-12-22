@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import type { CreateMealRequest, DailySnapshot, MealEntry } from "../../shared/diary.ts";
+import type { CreateHydrationRequest, HydrationEntry } from "../../shared/hydration.ts";
 import { computeDailySummary } from "../../shared/nutrition.ts";
 import { DEFAULT_USER_SETTINGS, type UserSettings } from "../../shared/settings.ts";
 import { ApiError } from "../data/apiError.ts";
@@ -12,14 +13,29 @@ function makeSnapshot(
   date: string,
   meals: MealEntry[] = [],
   settingsOverrides: Partial<UserSettings> = {},
+  hydration: HydrationEntry[] = [],
 ): DailySnapshot {
   const settings: UserSettings = { ...DEFAULT_USER_SETTINGS, ...settingsOverrides };
   return {
     date,
     meals,
-    hydration: [],
+    hydration,
     settings,
-    summary: computeDailySummary(date, meals, [], settings),
+    summary: computeDailySummary(date, meals, hydration, settings),
+  };
+}
+
+function makeHydration(overrides: Partial<HydrationEntry> = {}): HydrationEntry {
+  return {
+    id: "hyd-1",
+    clientRequestId: "22222222-2222-4222-8222-222222222222",
+    entryDate: "2026-06-15",
+    loggedAt: "2026-06-15T08:30:00.000Z",
+    amountMl: 250,
+    source: "quick_add",
+    createdAt: "2026-06-15T08:30:00.000Z",
+    updatedAt: "2026-06-15T08:30:00.000Z",
+    ...overrides,
   };
 }
 
@@ -74,6 +90,20 @@ function createStubRepository(overrides: Partial<DataRepository> = {}): DataRepo
       makeMeal({ id, ...input }),
     ),
     deleteMeal: vi.fn<DataRepository["deleteMeal"]>(async () => undefined),
+    createHydration: vi.fn<DataRepository["createHydration"]>(
+      async (input: CreateHydrationRequest) =>
+        makeHydration({
+          id: `hyd-created-${input.clientRequestId.slice(0, 8)}`,
+          clientRequestId: input.clientRequestId,
+          entryDate: input.entryDate,
+          amountMl: input.amountMl,
+          source: input.source ?? "manual",
+        }),
+    ),
+    updateHydration: vi.fn<DataRepository["updateHydration"]>(async (id, input) =>
+      makeHydration({ id, ...input }),
+    ),
+    deleteHydration: vi.fn<DataRepository["deleteHydration"]>(async () => undefined),
     ...overrides,
   };
 }
@@ -559,5 +589,418 @@ describe("DiaryView UI seam", () => {
     await waitFor(() => {
       expect(onUnauthorized).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it("renders Hydration progress bar (including >100% non-error water style) and handles disabled goal (0 ml) without division by zero", async () => {
+    const repoWithTarget = createStubRepository({
+      getDailySnapshot: vi.fn<DataRepository["getDailySnapshot"]>(async () =>
+        makeSnapshot("2026-06-15", [], { dailyWaterTargetMl: 2000 }, [
+          makeHydration({ id: "h-1", amountMl: 1500 }),
+          makeHydration({
+            id: "h-2",
+            amountMl: 750,
+            loggedAt: "2026-06-15T12:00:00.000Z",
+          }),
+        ]),
+      ),
+    });
+
+    const { unmount } = render(<DiaryView repository={repoWithTarget} />);
+    expect(await screen.findByText("2250 / 2000 ml")).toBeInTheDocument();
+    expect(screen.getByText("113%")).toBeInTheDocument();
+    expect(screen.getByText("250 ml above target")).toBeInTheDocument();
+    const progress = screen.getByRole("progressbar", { name: "Daily hydration progress" });
+    expect(progress).toHaveClass("m3-progress-water");
+    expect(progress).not.toHaveClass("m3-progress-over");
+    unmount();
+
+    const repoDisabledGoal = createStubRepository({
+      getDailySnapshot: vi.fn<DataRepository["getDailySnapshot"]>(async () =>
+        makeSnapshot("2026-06-15", [], { dailyWaterTargetMl: 0 }, [
+          makeHydration({ id: "h-3", amountMl: 500 }),
+        ]),
+      ),
+    });
+
+    render(<DiaryView repository={repoDisabledGoal} />);
+    expect(await screen.findByText("500 ml logged")).toBeInTheDocument();
+    expect(screen.getByText("No daily target")).toBeInTheDocument();
+    expect(screen.getByText(/Hydration goal disabled in Settings/i)).toBeInTheDocument();
+    expect(
+      screen.queryByRole("progressbar", { name: "Daily hydration progress" }),
+    ).not.toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/NaN|Infinity/);
+  });
+
+  it("supports quick-add (+250/+500 ml) with in-flight lock, distinct UUIDs, Retry preserving failed UUID & entryDate, and role=status announcement", async () => {
+    const user = userEvent.setup();
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    let resolveFirst!: (entry: HydrationEntry) => void;
+    let callCount = 0;
+
+    const createHydration = vi.fn<DataRepository["createHydration"]>((input) => {
+      callCount += 1;
+      if (callCount === 1) {
+        return new Promise<HydrationEntry>((resolve) => {
+          resolveFirst = resolve;
+        });
+      }
+      if (callCount === 2) {
+        return Promise.reject(new TypeError("Offline"));
+      }
+      return Promise.resolve(
+        makeHydration({
+          id: `hyd-${callCount}`,
+          clientRequestId: input.clientRequestId,
+          entryDate: input.entryDate,
+          amountMl: input.amountMl,
+          source: input.source ?? "quick_add",
+          loggedAt: "2026-06-15T10:00:00.000Z",
+        }),
+      );
+    });
+
+    const repo = createStubRepository({
+      getDailySnapshot: vi.fn<DataRepository["getDailySnapshot"]>(async (date?: string) =>
+        makeSnapshot(date ?? "2026-06-15", [], { dailyWaterTargetMl: 2000 }),
+      ),
+      createHydration,
+    });
+
+    render(<DiaryView repository={repo} />);
+    await screen.findByText("0 / 2000 ml");
+
+    const add250Btn = screen.getByRole("button", { name: "+250 ml" });
+    const add500Btn = screen.getByRole("button", { name: "+500 ml" });
+
+    // First quick-add locks both buttons while in flight.
+    await user.click(add250Btn);
+    expect(add250Btn).toBeDisabled();
+    expect(add500Btn).toBeDisabled();
+    expect(createHydration).toHaveBeenCalledTimes(1);
+    const firstKey = createHydration.mock.calls[0]?.[0].clientRequestId;
+    expect(createHydration.mock.calls[0]?.[0]).toMatchObject({
+      entryDate: "2026-06-15",
+      amountMl: 250,
+      source: "quick_add",
+    });
+
+    resolveFirst(
+      makeHydration({
+        id: "hyd-1",
+        clientRequestId: firstKey,
+        entryDate: "2026-06-15",
+        amountMl: 250,
+        source: "quick_add",
+      }),
+    );
+
+    expect(await screen.findByText("250 / 2000 ml")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("Added 250 ml.");
+    expect(add250Btn).toBeEnabled();
+    expect(add500Btn).toBeEnabled();
+
+    // Second quick-add uses a distinct UUID and fails -> preserves exact UUID & entryDate for Retry.
+    await user.click(add500Btn);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Unable to add 500 ml/i);
+    const failedPayload = createHydration.mock.calls[1]?.[0];
+    expect(failedPayload?.clientRequestId).not.toBe(firstKey);
+    expect(failedPayload?.amountMl).toBe(500);
+
+    await user.click(screen.getByRole("button", { name: "Retry +500 ml" }));
+    expect(await screen.findByText("750 / 2000 ml")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("Added 500 ml.");
+    const retryPayload = createHydration.mock.calls[2]?.[0];
+    expect(retryPayload?.clientRequestId).toBe(failedPayload?.clientRequestId);
+    expect(retryPayload?.entryDate).toBe("2026-06-15");
+    expect(retryPayload?.amountMl).toBe(500);
+
+    // Zero AI or direct fetch calls.
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("keeps quick-add lock across rapid date switches and prevents stale mutation responses from corrupting another day", async () => {
+    const user = userEvent.setup();
+    let resolveQuickAdd!: (entry: HydrationEntry) => void;
+    const createHydration = vi.fn<DataRepository["createHydration"]>(
+      () =>
+        new Promise<HydrationEntry>((resolve) => {
+          resolveQuickAdd = resolve;
+        }),
+    );
+
+    const repo = createStubRepository({
+      getDailySnapshot: vi.fn<DataRepository["getDailySnapshot"]>(async (date?: string) =>
+        makeSnapshot(date ?? "2026-06-15", [], { dailyWaterTargetMl: 2000 }),
+      ),
+      createHydration,
+    });
+
+    render(<DiaryView repository={repo} />);
+    await screen.findByText("0 / 2000 ml");
+
+    await user.click(screen.getByRole("button", { name: "+250 ml" }));
+    expect(screen.getByRole("button", { name: "Adding 250 ml..." })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "+500 ml" })).toBeDisabled();
+
+    // Rapidly navigate away while quick-add is still pending.
+    await user.click(screen.getByRole("button", { name: "Previous day" }));
+    await screen.findByLabelText("Diary date");
+    await waitFor(() => {
+      expect(screen.getByLabelText("Diary date")).toHaveValue("2026-06-14");
+    });
+
+    // Lock must STILL be active on the new date while Day A's request is in flight,
+    // without misleadingly labeling Day B as "Adding 250 ml...".
+    expect(screen.getByRole("button", { name: "+250 ml" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "+500 ml" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Adding 250 ml..." })).not.toBeInTheDocument();
+
+    // Resolving the stale 2026-06-15 quick-add must NOT mutate 2026-06-14 totals or status banner.
+    resolveQuickAdd(
+      makeHydration({
+        id: "stale-hyd",
+        entryDate: "2026-06-15",
+        amountMl: 250,
+        source: "quick_add",
+      }),
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "+250 ml" })).toBeEnabled();
+    });
+    expect(screen.getByText("0 / 2000 ml")).toBeInTheDocument();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
+  it("validates custom ml strictly, preserves UUID on retry, rotates on edit, and handles cross-date custom create", async () => {
+    const user = userEvent.setup();
+    const createHydration = vi
+      .fn<DataRepository["createHydration"]>()
+      .mockRejectedValueOnce(new TypeError("Offline"))
+      .mockRejectedValueOnce(new TypeError("Still offline"))
+      .mockImplementationOnce(async (input) =>
+        makeHydration({
+          id: "custom-1",
+          clientRequestId: input.clientRequestId,
+          entryDate: input.entryDate,
+          amountMl: input.amountMl,
+          source: input.source ?? "manual",
+        }),
+      );
+
+    const repo = createStubRepository({
+      getDailySnapshot: vi.fn<DataRepository["getDailySnapshot"]>(async () =>
+        makeSnapshot("2026-06-15", [], { dailyWaterTargetMl: 2000 }),
+      ),
+      createHydration,
+    });
+
+    render(<DiaryView repository={repo} />);
+    await screen.findByText("0 / 2000 ml");
+
+    await user.click(screen.getByRole("button", { name: "Custom amount" }));
+    const amountInput = screen.getByLabelText("Amount (ml)");
+    const saveBtn = screen.getByRole("button", { name: "Save hydration" });
+
+    // Empty, zero, negative, decimal, >10000 rejected client-side.
+    for (const invalid of ["", "0", "-50", "250.5", "10001"]) {
+      await user.clear(amountInput);
+      if (invalid) {
+        await user.type(amountInput, invalid);
+      }
+      await user.click(saveBtn);
+      expect(screen.getByRole("alert")).toBeInTheDocument();
+      expect(createHydration).not.toHaveBeenCalled();
+    }
+
+    await user.clear(amountInput);
+    await user.type(amountInput, "350");
+    await user.click(saveBtn);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Unable to save hydration/i);
+    const failedKey = createHydration.mock.calls[0]?.[0].clientRequestId;
+
+    // Clicking Retry without editing fields must preserve the exact clientRequestId, amount, and date.
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Unable to save hydration/i);
+    expect(createHydration.mock.calls[1]?.[0]).toMatchObject({
+      clientRequestId: failedKey,
+      entryDate: "2026-06-15",
+      amountMl: 350,
+      source: "manual",
+    });
+
+    // Modifying date rotates idempotency key and logs to 2026-06-14 (cross-date).
+    const dateInput = screen.getByLabelText("Hydration date");
+    await user.clear(dateInput);
+    await user.type(dateInput, "2026-06-14");
+    await user.click(screen.getByRole("button", { name: "Save hydration" }));
+
+    expect(await screen.findByRole("status")).toHaveTextContent("Saved 350 ml to 2026-06-14.");
+    expect(screen.getByRole("button", { name: "View 2026-06-14" })).toBeInTheDocument();
+    expect(screen.getByText("0 / 2000 ml")).toBeInTheDocument();
+    expect(createHydration.mock.calls[2]?.[0]).toMatchObject({
+      entryDate: "2026-06-14",
+      amountMl: 350,
+      source: "manual",
+    });
+    expect(createHydration.mock.calls[2]?.[0].clientRequestId).not.toBe(failedKey);
+  });
+
+  it("expands collapsible list with readable source chips & unique accessible labels, edits preserving loggedAt, moves across dates, and deletes last entry resetting collapse", async () => {
+    const user = userEvent.setup();
+    const h1 = makeHydration({
+      id: "h-1",
+      amountMl: 250,
+      source: "quick_add",
+      loggedAt: "2026-06-15T08:30:00.000Z",
+    });
+    const h2 = makeHydration({
+      id: "h-2",
+      amountMl: 250,
+      source: "quick_add",
+      loggedAt: "2026-06-15T08:30:00.000Z",
+    });
+    const h3 = makeHydration({
+      id: "h-3",
+      amountMl: 300,
+      source: "manual",
+      loggedAt: "2026-06-15T11:00:00.000Z",
+    });
+    const h4 = makeHydration({
+      id: "h-4",
+      amountMl: 400,
+      source: "estimated",
+      loggedAt: "2026-06-15T13:00:00.000Z",
+    });
+
+    const updateHydration = vi.fn<DataRepository["updateHydration"]>(async (id, input) => ({
+      ...(id === "h-1" ? h1 : id === "h-2" ? h2 : id === "h-3" ? h3 : h4),
+      ...input,
+      id,
+      updatedAt: "2026-06-15T14:00:00.000Z",
+    }));
+    const deleteHydration = vi.fn<DataRepository["deleteHydration"]>(async () => undefined);
+
+    const repo = createStubRepository({
+      getDailySnapshot: vi.fn<DataRepository["getDailySnapshot"]>(async () =>
+        makeSnapshot("2026-06-15", [], { dailyWaterTargetMl: 2000, timezone: "UTC" }, [
+          h1,
+          h2,
+          h3,
+          h4,
+        ]),
+      ),
+      updateHydration,
+      deleteHydration,
+    });
+
+    render(<DiaryView repository={repo} />);
+    expect(await screen.findByText("1200 / 2000 ml")).toBeInTheDocument();
+
+    // Collapsed by default when N > 0.
+    const toggleBtn = screen.getByRole("button", { name: "Show entries (4)" });
+    expect(toggleBtn).toHaveAttribute("aria-expanded", "false");
+    await user.click(toggleBtn);
+    expect(screen.getByRole("button", { name: "Hide entries (4)" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+
+    const hydrationSection = screen.getByRole("region", { name: "Hydration" });
+    expect(within(hydrationSection).getAllByText("Quick add")).toHaveLength(2);
+    expect(within(hydrationSection).getByText("Estimated")).toBeInTheDocument();
+    expect(within(hydrationSection).queryByText("quick_add")).not.toBeInTheDocument();
+    expect(within(hydrationSection).queryByText("manual")).not.toBeInTheDocument();
+
+    // Unique disambiguated accessible labels for duplicate +250 ml entries.
+    const editFirst = screen.getByRole("button", {
+      name: "Edit 250 ml entry logged at 08:30 (#1)",
+    });
+    expect(
+      screen.getByRole("button", { name: "Edit 250 ml entry logged at 08:30 (#2)" }),
+    ).toBeInTheDocument();
+
+    // Inline edit sends amountMl + entryDate only (never loggedAt).
+    await user.click(editFirst);
+    const editAmount = screen.getByLabelText("Amount (ml)");
+    await user.clear(editAmount);
+    await user.type(editAmount, "500");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    expect(await screen.findByText("1450 / 2000 ml")).toBeInTheDocument();
+    expect(updateHydration).toHaveBeenCalledWith("h-1", {
+      amountMl: 500,
+      entryDate: "2026-06-15",
+    });
+    expect(updateHydration.mock.calls[0]?.[1]).not.toHaveProperty("loggedAt");
+
+    // Cross-date move removes entry and updates total.
+    await user.click(
+      screen.getByRole("button", { name: "Edit 400 ml entry logged at 13:00 (#4)" }),
+    );
+    const editDate = screen.getByLabelText("Hydration date");
+    await user.clear(editDate);
+    await user.type(editDate, "2026-06-16");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    expect(await screen.findByText("1050 / 2000 ml")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("Moved hydration entry to 2026-06-16.");
+
+    // Delete remaining entries down to 0 and confirm collapse resets cleanly.
+    for (const label of [
+      "Delete 500 ml entry logged at 08:30 (#1)",
+      "Delete 250 ml entry logged at 08:30 (#1)",
+      "Delete 300 ml entry logged at 11:00 (#1)",
+    ]) {
+      await user.click(screen.getByRole("button", { name: label }));
+      await user.click(screen.getByRole("button", { name: "Confirm delete" }));
+    }
+
+    expect(await screen.findByText("0 / 2000 ml")).toBeInTheDocument();
+    expect(screen.getByText("No Hydration Entries logged for 2026-06-15.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Hide entries/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Show entries/i })).not.toBeInTheDocument();
+  });
+
+  it("forwards mid-session 401 on hydration create, edit, and delete to onUnauthorized", async () => {
+    const user = userEvent.setup();
+    const onUnauthorized = vi.fn<() => void>();
+    const repo = createStubRepository({
+      getDailySnapshot: vi.fn<DataRepository["getDailySnapshot"]>(async () =>
+        makeSnapshot("2026-06-15", [], { dailyWaterTargetMl: 2000, timezone: "UTC" }, [
+          makeHydration({ id: "h-401", amountMl: 250, loggedAt: "2026-06-15T08:30:00.000Z" }),
+        ]),
+      ),
+      createHydration: vi
+        .fn<DataRepository["createHydration"]>()
+        .mockRejectedValueOnce(new ApiError("Unauthorized", 401)),
+      updateHydration: vi
+        .fn<DataRepository["updateHydration"]>()
+        .mockRejectedValueOnce(new ApiError("Unauthorized", 401)),
+      deleteHydration: vi
+        .fn<DataRepository["deleteHydration"]>()
+        .mockRejectedValueOnce(new ApiError("Unauthorized", 401)),
+    });
+
+    render(<DiaryView repository={repo} onUnauthorized={onUnauthorized} />);
+    await screen.findByText("250 / 2000 ml");
+
+    await user.click(screen.getByRole("button", { name: "+250 ml" }));
+    await waitFor(() => expect(onUnauthorized).toHaveBeenCalledTimes(1));
+
+    await user.click(screen.getByRole("button", { name: "Show entries (1)" }));
+    await user.click(
+      screen.getByRole("button", { name: "Edit 250 ml entry logged at 08:30 (#1)" }),
+    );
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(onUnauthorized).toHaveBeenCalledTimes(2));
+
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await user.click(
+      screen.getByRole("button", { name: "Delete 250 ml entry logged at 08:30 (#1)" }),
+    );
+    await user.click(screen.getByRole("button", { name: "Confirm delete" }));
+    await waitFor(() => expect(onUnauthorized).toHaveBeenCalledTimes(3));
   });
 });

@@ -13,6 +13,12 @@ import {
   UpdateMealRequestSchema,
   extractMealFieldErrors,
 } from "../shared/diary.ts";
+import {
+  CreateHydrationRequestSchema,
+  HydrationIdSchema,
+  UpdateHydrationRequestSchema,
+  extractHydrationFieldErrors,
+} from "../shared/hydration.ts";
 import { UpdateSettingsRequestSchema, extractSettingsFieldErrors } from "../shared/settings.ts";
 import { hmacClientIp, verifyPassphrase } from "./auth/crypto.ts";
 import { isLocalHttpRequest } from "./auth/encoding.ts";
@@ -20,6 +26,7 @@ import { claimRateLimitSlot, releaseRateLimitOnSuccess } from "./auth/rateLimit.
 import { clearOwnerSession, issueOwnerSession, verifyOwnerSession } from "./auth/session.ts";
 import { createMealEntry, deleteMealEntry, getDailyDiary, updateMealEntry } from "./diary.ts";
 import { getConfiguredAuthSecrets, type AppBindings } from "./env.ts";
+import { createHydrationEntry, deleteHydrationEntry, updateHydrationEntry } from "./hydration.ts";
 import { csrfGuard } from "./middleware/csrf.ts";
 import { requireOwner } from "./middleware/requireOwner.ts";
 import { getOwnerSettings, upsertOwnerSettings } from "./settings.ts";
@@ -264,6 +271,67 @@ export function createApp(): Hono<{ Bindings: AppBindings }> {
     const deleted = await deleteMealEntry(c.env.DB, parsedId.data);
     if (!deleted) {
       return c.json({ error: "Meal entry not found" }, 404);
+    }
+
+    return c.json({ ok: true, id: parsedId.data });
+  });
+
+  app.post("/api/hydration", requireOwner, jsonBodyLimit, async (c) => {
+    let body: unknown;
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json({ error: "Invalid JSON payload" }, 400);
+    }
+
+    const parsed = CreateHydrationRequestSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json(extractHydrationFieldErrors(parsed.error), 400);
+    }
+
+    const result = await createHydrationEntry(c.env.DB, parsed.data);
+    if ("conflictDeleted" in result) {
+      return c.json({ error: "Hydration entry was deleted concurrently during retry." }, 409);
+    }
+
+    return c.json(result.hydration, result.created ? 201 : 200);
+  });
+
+  app.patch("/api/hydration/:id", requireOwner, jsonBodyLimit, async (c) => {
+    const parsedId = HydrationIdSchema.safeParse(c.req.param("id"));
+    if (!parsedId.success) {
+      return c.json({ error: parsedId.error.issues[0]?.message ?? "Invalid hydration ID." }, 400);
+    }
+
+    let body: unknown;
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json({ error: "Invalid JSON payload" }, 400);
+    }
+
+    const parsed = UpdateHydrationRequestSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json(extractHydrationFieldErrors(parsed.error), 400);
+    }
+
+    const updated = await updateHydrationEntry(c.env.DB, parsedId.data, parsed.data);
+    if (!updated) {
+      return c.json({ error: "Hydration entry not found" }, 404);
+    }
+
+    return c.json(updated);
+  });
+
+  app.delete("/api/hydration/:id", requireOwner, jsonBodyLimit, async (c) => {
+    const parsedId = HydrationIdSchema.safeParse(c.req.param("id"));
+    if (!parsedId.success) {
+      return c.json({ error: parsedId.error.issues[0]?.message ?? "Invalid hydration ID." }, 400);
+    }
+
+    const deleted = await deleteHydrationEntry(c.env.DB, parsedId.data);
+    if (!deleted) {
+      return c.json({ error: "Hydration entry not found" }, 404);
     }
 
     return c.json({ ok: true, id: parsedId.data });

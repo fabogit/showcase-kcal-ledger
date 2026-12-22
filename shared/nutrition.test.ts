@@ -74,6 +74,25 @@ describe("shared deterministic nutrition helpers", () => {
       fatTargetG: 70,
       waterTargetMl: 2500,
     });
+
+    const hydrationSummary = computeDailySummary(
+      "2026-06-15",
+      [],
+      [{ amountMl: 6000 }, { amountMl: 5000 }, { amountMl: 250 }],
+      {
+        ...DEFAULT_USER_SETTINGS,
+        dailyWaterTargetMl: 0,
+      },
+    );
+
+    expect(hydrationSummary.totalWaterMl).toBe(11250);
+    expect(hydrationSummary.waterTargetMl).toBe(0);
+
+    const negZeroSummary = computeDailySummary("2026-06-15", [], [{ amountMl: -0 }], {
+      ...DEFAULT_USER_SETTINGS,
+      dailyWaterTargetMl: 2000,
+    });
+    expect(Object.is(negZeroSummary.totalWaterMl, 0)).toBe(true);
   });
 
   it("applies exact 4-4-9 Macro Consistency Warning formula and thresholds", () => {

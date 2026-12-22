@@ -9,6 +9,13 @@ import {
   type UpdateMealRequest,
 } from "../../shared/diary.ts";
 import {
+  DeleteHydrationResponseSchema,
+  HydrationEntrySchema,
+  type CreateHydrationRequest,
+  type HydrationEntry,
+  type UpdateHydrationRequest,
+} from "../../shared/hydration.ts";
+import {
   UserSettingsSchema,
   type UpdateSettingsRequest,
   type UserSettings,
@@ -114,5 +121,44 @@ export class ApiRepository implements DataRepository {
       throw await parseErrorResponse(response);
     }
     await parseValidatedJson(response, DeleteMealResponseSchema, "delete meal");
+  }
+
+  async createHydration(input: CreateHydrationRequest): Promise<HydrationEntry> {
+    const response = await fetch("/api/hydration", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    });
+    if (!response.ok) {
+      throw await parseErrorResponse(response);
+    }
+    return parseValidatedJson(response, HydrationEntrySchema, "hydration");
+  }
+
+  async updateHydration(id: string, input: UpdateHydrationRequest): Promise<HydrationEntry> {
+    const response = await fetch(`/api/hydration/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    });
+    if (!response.ok) {
+      throw await parseErrorResponse(response);
+    }
+    return parseValidatedJson(response, HydrationEntrySchema, "hydration");
+  }
+
+  async deleteHydration(id: string): Promise<void> {
+    // Keep csrfGuard unchanged: send Content-Type: application/json with no request body.
+    const response = await fetch(`/api/hydration/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+    });
+    if (!response.ok) {
+      throw await parseErrorResponse(response);
+    }
+    await parseValidatedJson(response, DeleteHydrationResponseSchema, "delete hydration");
   }
 }
