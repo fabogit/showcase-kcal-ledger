@@ -25,6 +25,11 @@ import {
   roundMacroG,
   shiftIsoDate,
 } from "../../shared/nutrition.ts";
+import {
+  SAVED_FOOD_FIELDS,
+  type SavedFoodField,
+  type SavedFoodFieldErrors,
+} from "../../shared/savedFoods.ts";
 import { ApiError } from "../data/apiError.ts";
 import type { DataRepository } from "../data/repository.ts";
 import {
@@ -39,10 +44,18 @@ import {
   parseMealNumbers,
   type MealFormValues,
 } from "./MealForm.tsx";
+import {
+  SavedFoodForm,
+  mealToSavedFoodFormValues,
+  parseSavedFoodFormValues,
+  type SavedFoodFormValues,
+} from "./SavedFoodForm.tsx";
 
 export interface DiaryViewProps {
   repository: DataRepository;
   onUnauthorized?: () => void;
+  initialDate?: string;
+  onConsumeInitialDate?: () => void;
 }
 
 type MealSlotGroupKey = MealSlot | "uncategorized";
@@ -69,6 +82,20 @@ const NON_MANUAL_SOURCE_LABELS: Partial<Record<MealSource, string>> = {
 };
 
 const MEAL_FIELD_SET: ReadonlySet<string> = new Set<string>(MEAL_FIELDS);
+const SAVED_FOOD_FIELD_SET: ReadonlySet<string> = new Set<string>(SAVED_FOOD_FIELDS);
+
+function mapServerSavedFoodFieldErrors(error: ApiError): SavedFoodFieldErrors {
+  const mapped: SavedFoodFieldErrors = {};
+  if (!error.fieldErrors) {
+    return mapped;
+  }
+  for (const [key, message] of Object.entries(error.fieldErrors)) {
+    if (SAVED_FOOD_FIELD_SET.has(key) && message) {
+      mapped[key as SavedFoodField] = message;
+    }
+  }
+  return mapped;
+}
 
 function mapServerMealFieldErrors(error: ApiError): MealFieldErrors {
   const mapped: MealFieldErrors = {};
@@ -149,8 +176,13 @@ function MacroProgressTile({ label, value, target }: MacroProgressTileProps) {
   );
 }
 
-export function DiaryView({ repository, onUnauthorized }: DiaryViewProps) {
-  const [selectedDate, setSelectedDate] = useState<string | undefined>(undefined);
+export function DiaryView({
+  repository,
+  onUnauthorized,
+  initialDate,
+  onConsumeInitialDate,
+}: DiaryViewProps) {
+  const [selectedDate, setSelectedDate] = useState<string | undefined>(initialDate);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -185,6 +217,12 @@ export function DiaryView({ repository, onUnauthorized }: DiaryViewProps) {
   const [deletingMealId, setDeletingMealId] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<{ mealId: string; message: string } | null>(null);
 
+  const [savingFoodMealId, setSavingFoodMealId] = useState<string | null>(null);
+  const [saveFoodValues, setSaveFoodValues] = useState<SavedFoodFormValues | null>(null);
+  const [saveFoodFieldErrors, setSaveFoodFieldErrors] = useState<SavedFoodFieldErrors>({});
+  const [saveFoodError, setSaveFoodError] = useState<string | null>(null);
+  const [saveFoodSubmitting, setSaveFoodSubmitting] = useState(false);
+
   const [quickAddPending, setQuickAddPending] = useState<PendingQuickAddState | null>(null);
   const [failedQuickAdd, setFailedQuickAdd] = useState<FailedQuickAddState | null>(null);
   const activeQuickAddTokenRef = useRef<number | null>(null);
@@ -199,6 +237,14 @@ export function DiaryView({ repository, onUnauthorized }: DiaryViewProps) {
       mountedRef.current = false;
     };
   }, []);
+
+  // Amendment #5: consume one-shot initialDate passed from SavedFoodsView so future
+  // manual switches back to Diary do not stay pinned to a historical date.
+  useEffect(() => {
+    if (initialDate !== undefined) {
+      onConsumeInitialDate?.();
+    }
+  }, [initialDate, onConsumeInitialDate]);
 
   useEffect(() => {
     const seq = requestSeqRef.current + 1;
@@ -249,6 +295,11 @@ export function DiaryView({ repository, onUnauthorized }: DiaryViewProps) {
     setConfirmDeleteId(null);
     setDeletingMealId(null);
     setDeleteError(null);
+    setSavingFoodMealId(null);
+    setSaveFoodValues(null);
+    setSaveFoodFieldErrors({});
+    setSaveFoodError(null);
+    setSaveFoodSubmitting(false);
     setFailedQuickAdd(null);
     if (addOpen) {
       setAddOpen(false);
@@ -412,6 +463,84 @@ export function DiaryView({ repository, onUnauthorized }: DiaryViewProps) {
     setEditCanRetry(false);
     setConfirmDeleteId(null);
     setDeleteError(null);
+    setSavingFoodMealId(null);
+    setSaveFoodValues(null);
+    setSaveFoodFieldErrors({});
+    setSaveFoodError(null);
+  }
+
+  function handleStartSaveAsFood(meal: MealEntry) {
+    setSavingFoodMealId(meal.id);
+    setSaveFoodValues(mealToSavedFoodFormValues(meal));
+    setSaveFoodFieldErrors({});
+    setSaveFoodError(null);
+    setEditingMealId(null);
+    setEditValues(null);
+    setConfirmDeleteId(null);
+    setDeleteError(null);
+  }
+
+  function handleSaveFoodFieldChange<K extends keyof SavedFoodFormValues>(
+    field: K,
+    value: SavedFoodFormValues[K],
+  ) {
+    setSaveFoodValues((prev) => (prev ? { ...prev, [field]: value } : prev));
+    setSaveFoodError(null);
+    if (field in saveFoodFieldErrors) {
+      setSaveFoodFieldErrors((prev) => {
+        const next = { ...prev };
+        delete next[field as SavedFoodField];
+        return next;
+      });
+    }
+  }
+
+  async function handleSubmitSaveAsFood(): Promise<void> {
+    if (!saveFoodValues || saveFoodSubmitting) {
+      return;
+    }
+    const parsed = parseSavedFoodFormValues(saveFoodValues);
+    if (!parsed.payload) {
+      setSaveFoodFieldErrors(parsed.errors);
+      setSaveFoodError(parsed.summaryError ?? null);
+      return;
+    }
+
+    const originNavSeq = requestSeqRef.current;
+    setSaveFoodFieldErrors({});
+    setSaveFoodError(null);
+    setSaveFoodSubmitting(true);
+    try {
+      const created = await repository.createSavedFood(parsed.payload);
+      if (!mountedRef.current || requestSeqRef.current !== originNavSeq) {
+        return;
+      }
+      // Leave historical Meal Entry untouched (Immutable Snapshot).
+      setSavingFoodMealId(null);
+      setSaveFoodValues(null);
+      setStatusBanner({ message: `Saved "${created.name}" to Saved Foods.` });
+    } catch (error: unknown) {
+      if (!mountedRef.current) {
+        return;
+      }
+      if (error instanceof ApiError && error.status === 401 && onUnauthorized) {
+        onUnauthorized();
+        return;
+      }
+      if (requestSeqRef.current !== originNavSeq) {
+        return;
+      }
+      if (error instanceof ApiError && (error.status === 400 || error.status === 409)) {
+        setSaveFoodFieldErrors(mapServerSavedFoodFieldErrors(error));
+        setSaveFoodError(error.message);
+      } else {
+        setSaveFoodError("Unable to save food. Check your connection and retry.");
+      }
+    } finally {
+      if (mountedRef.current && requestSeqRef.current === originNavSeq) {
+        setSaveFoodSubmitting(false);
+      }
+    }
   }
 
   function handleCancelEdit() {
@@ -1039,6 +1168,7 @@ export function DiaryView({ repository, onUnauthorized }: DiaryViewProps) {
             <ul className="diary-meal-list stack-sm">
               {entries.map((meal) => {
                 const isEditing = editingMealId === meal.id && editValues !== null;
+                const isSavingFood = savingFoodMealId === meal.id && saveFoodValues !== null;
                 const isConfirmingDelete = confirmDeleteId === meal.id;
                 const isDeleting = deletingMealId === meal.id;
                 const itemDeleteError =
@@ -1081,9 +1211,17 @@ export function DiaryView({ repository, onUnauthorized }: DiaryViewProps) {
                           <strong className="diary-tabular">{meal.kcal} kcal</strong>
                         </div>
 
-                        {provenanceLabel ? (
+                        {provenanceLabel ||
+                        (meal.loggedAmount !== null && meal.loggedUnit !== null) ? (
                           <div className="diary-chip-row">
-                            <span className="m3-chip">{provenanceLabel}</span>
+                            {provenanceLabel ? (
+                              <span className="m3-chip">{provenanceLabel}</span>
+                            ) : null}
+                            {meal.loggedAmount !== null && meal.loggedUnit !== null ? (
+                              <span className="m3-chip diary-tabular">
+                                {meal.loggedAmount} {meal.loggedUnit}
+                              </span>
+                            ) : null}
                           </div>
                         ) : null}
 
@@ -1114,6 +1252,29 @@ export function DiaryView({ repository, onUnauthorized }: DiaryViewProps) {
                                 Retry
                               </button>
                             </div>
+                          </div>
+                        ) : null}
+
+                        {isSavingFood ? (
+                          <div className="m3-card stack-sm">
+                            <h4 className="section-title">Save as Saved Food</h4>
+                            <SavedFoodForm
+                              idPrefix={`promote-meal-${meal.id}`}
+                              values={saveFoodValues}
+                              fieldErrors={saveFoodFieldErrors}
+                              submitError={saveFoodError}
+                              submitting={saveFoodSubmitting}
+                              submitLabel="Save to library"
+                              submittingLabel="Saving..."
+                              onChange={handleSaveFoodFieldChange}
+                              onSubmit={handleSubmitSaveAsFood}
+                              onCancel={() => {
+                                setSavingFoodMealId(null);
+                                setSaveFoodValues(null);
+                                setSaveFoodFieldErrors({});
+                                setSaveFoodError(null);
+                              }}
+                            />
                           </div>
                         ) : null}
 
@@ -1154,11 +1315,21 @@ export function DiaryView({ repository, onUnauthorized }: DiaryViewProps) {
                               </button>
                               <button
                                 type="button"
+                                className="m3-btn-outlined"
+                                aria-label={`Save ${meal.name} as Saved Food`}
+                                onClick={() => handleStartSaveAsFood(meal)}
+                              >
+                                Save as Saved Food
+                              </button>
+                              <button
+                                type="button"
                                 className="m3-btn-outlined m3-btn-danger-outlined"
                                 aria-label={`Delete ${meal.name}`}
                                 onClick={() => {
                                   setConfirmDeleteId(meal.id);
                                   setDeleteError(null);
+                                  setSavingFoodMealId(null);
+                                  setSaveFoodValues(null);
                                 }}
                               >
                                 Delete

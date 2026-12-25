@@ -1,7 +1,7 @@
 import { index, integer, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 /**
- * Defined strictly for complete 4-table schema-parity verification in worker/db/schema.test.ts.
+ * Defined strictly for complete 5-table schema-parity verification in worker/db/schema.test.ts.
  * worker/auth/rateLimit.ts MUST remain raw parameterized SQL inside db.batch() to preserve
  * single-statement cross-bucket atomicity.
  *
@@ -27,6 +27,22 @@ export const userSettings = sqliteTable("user_settings", {
   updatedAt: text("updated_at").notNull(),
 });
 
+export const savedFoods = sqliteTable("saved_foods", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  normalizedName: text("normalized_name").notNull().unique(),
+  referenceAmount: real("reference_amount").notNull(),
+  referenceUnit: text("reference_unit").notNull(),
+  defaultServingAmount: real("default_serving_amount"),
+  defaultServingLabel: text("default_serving_label"),
+  kcal: integer("kcal").notNull(),
+  proteinG: real("protein_g").notNull().default(0),
+  carbsG: real("carbs_g").notNull().default(0),
+  fatG: real("fat_g").notNull().default(0),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+});
+
 export const mealEntries = sqliteTable(
   "meal_entries",
   {
@@ -45,8 +61,15 @@ export const mealEntries = sqliteTable(
     rawInput: text("raw_input"),
     createdAt: text("created_at").notNull(),
     updatedAt: text("updated_at").notNull(),
+    // Appended strictly after updatedAt to match ALTER TABLE meal_entries ADD COLUMN order.
+    savedFoodId: text("saved_food_id").references(() => savedFoods.id, { onDelete: "set null" }),
+    loggedAmount: real("logged_amount"),
+    loggedUnit: text("logged_unit"),
   },
-  (table) => [index("idx_meal_entries_entry_date_logged_at").on(table.entryDate, table.loggedAt)],
+  (table) => [
+    index("idx_meal_entries_entry_date_logged_at").on(table.entryDate, table.loggedAt),
+    index("idx_meal_entries_saved_food_id_logged_at").on(table.savedFoodId, table.loggedAt),
+  ],
 );
 
 export const hydrationEntries = sqliteTable(
@@ -69,6 +92,7 @@ export const hydrationEntries = sqliteTable(
 export const schema = {
   authRateLimits,
   userSettings,
+  savedFoods,
   mealEntries,
   hydrationEntries,
 };

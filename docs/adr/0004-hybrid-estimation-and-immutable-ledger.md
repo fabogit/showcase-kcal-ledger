@@ -18,4 +18,4 @@ Meal logging decouples AI interpretation from ledger persistence: pluggable `Est
 - `saved_foods` defaults in UI to `100 g` (eliminating duplicate gram variants for staple foods) while allowing `ml` and `serving` plus optional `default_serving_amount` / `default_serving_label` (e.g., `1 large egg = 55 g`).
 - Hydration quick-add never invokes an AI provider; AI-extracted `waterMl` is proposed as an editable draft inside Preview & Confirm (`source = 'estimated'`).
 - The 4-4-9 check (`kcal >= 50` and `> 15%` divergence) is strictly a non-blocking Macro Consistency Warning so legitimate edge cases like alcohol (7 kcal/g) and fiber (2 kcal/g) remain loggable.
-- All `POST` write endpoints enforce transparent idempotency on `client_request_id` (`201 Created` on first write, `200 OK` returning the existing row on retry).
+- Ledger-event `POST` endpoints (`POST /api/meals`, `POST /api/hydration`) enforce transparent idempotency on `client_request_id` (`201 Created` on first write, `200 OK` returning the existing row on retry); `POST /api/saved-foods` omits `client_request_id` and instead enforces natural uniqueness on `normalized_name` (`409 Conflict` on duplicates).

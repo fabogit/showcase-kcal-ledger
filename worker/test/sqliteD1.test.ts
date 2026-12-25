@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { createTestD1Database, type TestD1DatabaseHandle } from "./sqliteD1.ts";
 
@@ -23,6 +26,7 @@ describe("createTestD1Database multi-migration and RETURNING metadata seam", () 
       "auth_rate_limits",
       "hydration_entries",
       "meal_entries",
+      "saved_foods",
       "user_settings",
     ]);
 
@@ -35,6 +39,21 @@ describe("createTestD1Database multi-migration and RETURNING metadata seam", () 
     expect(indexesResult.results.map((row) => row.name)).toContain(
       "idx_meal_entries_entry_date_logged_at",
     );
+    expect(indexesResult.results.map((row) => row.name)).toContain(
+      "idx_meal_entries_saved_food_id_logged_at",
+    );
+
+    const fkList = await handle.db
+      .prepare("PRAGMA foreign_key_list(meal_entries)")
+      .all<{ table: string; from: string; to: string; on_delete: string }>();
+    expect(fkList.results).toEqual([
+      expect.objectContaining({
+        table: "saved_foods",
+        from: "saved_food_id",
+        to: "id",
+        on_delete: "SET NULL",
+      }),
+    ]);
 
     const hydrationIndexesResult = await handle.db
       .prepare(
@@ -381,5 +400,438 @@ describe("createTestD1Database multi-migration and RETURNING metadata seam", () 
       .bind("missing")
       .raw({ columnNames: true });
     expect(emptyWithCols).toEqual([["id", "val"]]);
+  });
+
+  it("enforces saved_foods CHECK constraints including 1A-ii atomic default-serving rule and meal_entries linking", async () => {
+    const insertSavedFood = `INSERT INTO saved_foods (
+      id, name, normalized_name, reference_amount, reference_unit,
+      default_serving_amount, default_serving_label,
+      kcal, protein_g, carbs_g, fat_g, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+
+    // Valid 'g' food with both default serving fields set, and valid 'serving' food with label only.
+    await handle.db
+      .prepare(insertSavedFood)
+      .bind(
+        "sf-egg",
+        "Large Egg",
+        "large egg",
+        100,
+        "g",
+        55,
+        "large egg",
+        143,
+        12.6,
+        0.7,
+        9.5,
+        "2026-06-15T08:00:00.000Z",
+        "2026-06-15T08:00:00.000Z",
+      )
+      .run();
+    await handle.db
+      .prepare(insertSavedFood)
+      .bind(
+        "sf-soup",
+        "Soup Bowl",
+        "soup bowl",
+        1,
+        "serving",
+        null,
+        "1 bowl",
+        220,
+        8,
+        24,
+        10,
+        "2026-06-15T08:00:00.000Z",
+        "2026-06-15T08:00:00.000Z",
+      )
+      .run();
+
+    const invalidSavedFoods: Array<[string, unknown[]]> = [
+      [
+        "zero reference_amount",
+        [
+          "sf-bad-1",
+          "Bad",
+          "bad-1",
+          0,
+          "g",
+          null,
+          null,
+          100,
+          0,
+          0,
+          0,
+          "2026-06-15T08:00:00.000Z",
+          "2026-06-15T08:00:00.000Z",
+        ],
+      ],
+      [
+        "reference_amount > 100000",
+        [
+          "sf-bad-2",
+          "Bad",
+          "bad-2",
+          100001,
+          "g",
+          null,
+          null,
+          100,
+          0,
+          0,
+          0,
+          "2026-06-15T08:00:00.000Z",
+          "2026-06-15T08:00:00.000Z",
+        ],
+      ],
+      [
+        "invalid reference_unit",
+        [
+          "sf-bad-3",
+          "Bad",
+          "bad-3",
+          100,
+          "oz",
+          null,
+          null,
+          100,
+          0,
+          0,
+          0,
+          "2026-06-15T08:00:00.000Z",
+          "2026-06-15T08:00:00.000Z",
+        ],
+      ],
+      [
+        "empty normalized_name",
+        [
+          "sf-bad-4",
+          "Bad",
+          "",
+          100,
+          "g",
+          null,
+          null,
+          100,
+          0,
+          0,
+          0,
+          "2026-06-15T08:00:00.000Z",
+          "2026-06-15T08:00:00.000Z",
+        ],
+      ],
+      [
+        "duplicate normalized_name",
+        [
+          "sf-bad-5",
+          "Large Egg Duplicate",
+          "large egg",
+          100,
+          "g",
+          null,
+          null,
+          100,
+          0,
+          0,
+          0,
+          "2026-06-15T08:00:00.000Z",
+          "2026-06-15T08:00:00.000Z",
+        ],
+      ],
+      [
+        "fractional kcal",
+        [
+          "sf-bad-6",
+          "Bad",
+          "bad-6",
+          100,
+          "g",
+          null,
+          null,
+          100.5,
+          0,
+          0,
+          0,
+          "2026-06-15T08:00:00.000Z",
+          "2026-06-15T08:00:00.000Z",
+        ],
+      ],
+      [
+        "negative macro",
+        [
+          "sf-bad-7",
+          "Bad",
+          "bad-7",
+          100,
+          "g",
+          null,
+          null,
+          100,
+          -1,
+          0,
+          0,
+          "2026-06-15T08:00:00.000Z",
+          "2026-06-15T08:00:00.000Z",
+        ],
+      ],
+      [
+        "empty updated_at",
+        [
+          "sf-bad-8",
+          "Bad",
+          "bad-8",
+          100,
+          "g",
+          null,
+          null,
+          100,
+          0,
+          0,
+          0,
+          "2026-06-15T08:00:00.000Z",
+          "",
+        ],
+      ],
+      [
+        "1A-ii: g with label and null amount",
+        [
+          "sf-bad-9",
+          "Bad",
+          "bad-9",
+          100,
+          "g",
+          null,
+          "1 scoop",
+          100,
+          0,
+          0,
+          0,
+          "2026-06-15T08:00:00.000Z",
+          "2026-06-15T08:00:00.000Z",
+        ],
+      ],
+      [
+        "1A-ii: ml with label and null amount",
+        [
+          "sf-bad-10",
+          "Bad",
+          "bad-10",
+          100,
+          "ml",
+          null,
+          "1 cup",
+          100,
+          0,
+          0,
+          0,
+          "2026-06-15T08:00:00.000Z",
+          "2026-06-15T08:00:00.000Z",
+        ],
+      ],
+    ];
+
+    for (const [label, params] of invalidSavedFoods) {
+      await expect(
+        handle.db
+          .prepare(insertSavedFood)
+          .bind(...params)
+          .run(),
+        `expected rejection for ${label}`,
+      ).rejects.toThrow(/CONSTRAINT/i);
+    }
+
+    // 1A-ii enforced on partial UPDATEs as well.
+    await expect(
+      handle.db
+        .prepare("UPDATE saved_foods SET default_serving_amount = NULL WHERE id = ?")
+        .bind("sf-egg")
+        .run(),
+    ).rejects.toThrow(/CHECK constraint failed/i);
+    await expect(
+      handle.db
+        .prepare("UPDATE saved_foods SET reference_unit = 'g' WHERE id = ?")
+        .bind("sf-soup")
+        .run(),
+    ).rejects.toThrow(/CHECK constraint failed/i);
+
+    const insertMeal = `INSERT INTO meal_entries (
+      id, client_request_id, entry_date, logged_at, meal_slot, name,
+      kcal, protein_g, carbs_g, fat_g, source, assumption, raw_input,
+      created_at, updated_at, saved_food_id, logged_amount, logged_unit
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+
+    await expect(
+      handle.db
+        .prepare(insertMeal)
+        .bind(
+          "m-bad-fk",
+          "req-fk",
+          "2026-06-15",
+          "2026-06-15T09:00:00.000Z",
+          "breakfast",
+          "Eggs",
+          157,
+          13.9,
+          0.8,
+          10.5,
+          "saved_food",
+          null,
+          null,
+          "2026-06-15T09:00:00.000Z",
+          "2026-06-15T09:00:00.000Z",
+          "nonexistent-sf",
+          110,
+          "g",
+        )
+        .run(),
+    ).rejects.toThrow(/FOREIGN KEY constraint failed/i);
+
+    await expect(
+      handle.db
+        .prepare(insertMeal)
+        .bind(
+          "m-bad-amt",
+          "req-amt",
+          "2026-06-15",
+          "2026-06-15T09:00:00.000Z",
+          "breakfast",
+          "Eggs",
+          157,
+          13.9,
+          0.8,
+          10.5,
+          "saved_food",
+          null,
+          null,
+          "2026-06-15T09:00:00.000Z",
+          "2026-06-15T09:00:00.000Z",
+          "sf-egg",
+          0,
+          "g",
+        )
+        .run(),
+    ).rejects.toThrow(/CHECK constraint failed/i);
+
+    await expect(
+      handle.db
+        .prepare(insertMeal)
+        .bind(
+          "m-half-null",
+          "req-half",
+          "2026-06-15",
+          "2026-06-15T09:00:00.000Z",
+          "breakfast",
+          "Eggs",
+          157,
+          13.9,
+          0.8,
+          10.5,
+          "saved_food",
+          null,
+          null,
+          "2026-06-15T09:00:00.000Z",
+          "2026-06-15T09:00:00.000Z",
+          "sf-egg",
+          110,
+          null,
+        )
+        .run(),
+    ).rejects.toThrow(/CHECK constraint failed/i);
+
+    // Valid linked row survives ON DELETE SET NULL with snapshot columns intact.
+    await handle.db
+      .prepare(insertMeal)
+      .bind(
+        "m-linked",
+        "req-linked",
+        "2026-06-15",
+        "2026-06-15T09:00:00.000Z",
+        "breakfast",
+        "Large Egg",
+        157,
+        13.9,
+        0.8,
+        10.5,
+        "saved_food",
+        "2 × large egg (110 g)",
+        null,
+        "2026-06-15T09:00:00.000Z",
+        "2026-06-15T09:00:00.000Z",
+        "sf-egg",
+        110,
+        "g",
+      )
+      .run();
+
+    await handle.db.prepare("DELETE FROM saved_foods WHERE id = ?").bind("sf-egg").run();
+
+    const afterDelete = await handle.db
+      .prepare(
+        "SELECT name, kcal, protein_g, carbs_g, fat_g, saved_food_id, logged_amount, logged_unit FROM meal_entries WHERE id = ?",
+      )
+      .bind("m-linked")
+      .first<Record<string, unknown>>();
+    expect(afterDelete).toEqual({
+      name: "Large Egg",
+      kcal: 157,
+      protein_g: 13.9,
+      carbs_g: 0.8,
+      fat_g: 10.5,
+      saved_food_id: null,
+      logged_amount: 110,
+      logged_unit: "g",
+    });
+  });
+
+  it("migrates legacy pre-0004 meal_entries rows with NULL linking columns", () => {
+    const legacyDb = new DatabaseSync(":memory:");
+    try {
+      legacyDb.exec("PRAGMA foreign_keys = ON;");
+      const migrationsDir = resolve(process.cwd(), "migrations");
+      for (const file of ["0001_init.sql", "0002_meal_entries.sql", "0003_hydration_entries.sql"]) {
+        legacyDb.exec(readFileSync(resolve(migrationsDir, file), "utf8"));
+      }
+      legacyDb
+        .prepare(
+          `INSERT INTO meal_entries (
+            id, client_request_id, entry_date, logged_at, meal_slot, name,
+            kcal, protein_g, carbs_g, fat_g, source, assumption, raw_input, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          "legacy-1",
+          "req-legacy-1",
+          "2026-06-14",
+          "2026-06-14T12:00:00.000Z",
+          "lunch",
+          "Legacy Meal",
+          400,
+          30,
+          40,
+          12,
+          "user",
+          null,
+          null,
+          "2026-06-14T12:00:00.000Z",
+          "2026-06-14T12:00:00.000Z",
+        );
+
+      legacyDb.exec(readFileSync(resolve(migrationsDir, "0004_saved_foods.sql"), "utf8"));
+      const row = legacyDb
+        .prepare(
+          "SELECT id, name, kcal, saved_food_id, logged_amount, logged_unit FROM meal_entries WHERE id = ?",
+        )
+        .get("legacy-1");
+      expect(row).toEqual({
+        id: "legacy-1",
+        name: "Legacy Meal",
+        kcal: 400,
+        saved_food_id: null,
+        logged_amount: null,
+        logged_unit: null,
+      });
+    } finally {
+      legacyDb.close();
+    }
   });
 });

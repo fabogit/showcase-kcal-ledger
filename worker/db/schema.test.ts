@@ -11,7 +11,13 @@ import {
 } from "drizzle-orm/sqlite-core";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { createTestD1Database, type TestD1DatabaseHandle } from "../test/sqliteD1.ts";
-import { authRateLimits, hydrationEntries, mealEntries, userSettings } from "./schema.ts";
+import {
+  authRateLimits,
+  hydrationEntries,
+  mealEntries,
+  savedFoods,
+  userSettings,
+} from "./schema.ts";
 
 interface PragmaTableInfoRow {
   cid: number;
@@ -85,9 +91,13 @@ function normalizeDrizzleDefault(value: unknown): string | null {
   throw new Error(`Unsupported Drizzle default value type: ${typeof value}`);
 }
 
+function quoteSqliteIdentifier(name: string): string {
+  return `"${name.replaceAll('"', '""')}"`;
+}
+
 function readIndexColumns(rawDb: DatabaseSync, indexName: string): string[] {
   const rows = rawDb
-    .prepare(`PRAGMA index_info("${indexName}")`)
+    .prepare(`PRAGMA index_info(${quoteSqliteIdentifier(indexName)})`)
     .all() as unknown as PragmaIndexInfoRow[];
   return rows
     .toSorted((a, b) => a.seqno - b.seqno)
@@ -112,7 +122,7 @@ function assertTableSchemaParity(rawDb: DatabaseSync, table: SQLiteTable): void 
   const cfg = getTableConfig(table);
 
   const tableInfo = rawDb
-    .prepare(`PRAGMA table_info("${cfg.name}")`)
+    .prepare(`PRAGMA table_info(${quoteSqliteIdentifier(cfg.name)})`)
     .all() as unknown as PragmaTableInfoRow[];
   if (tableInfo.length === 0) {
     throw new Error(`Table "${cfg.name}" does not exist in migrated SQLite database`);
@@ -144,7 +154,7 @@ function assertTableSchemaParity(rawDb: DatabaseSync, table: SQLiteTable): void 
   }
 
   const indexList = rawDb
-    .prepare(`PRAGMA index_list("${cfg.name}")`)
+    .prepare(`PRAGMA index_list(${quoteSqliteIdentifier(cfg.name)})`)
     .all() as unknown as PragmaIndexListRow[];
 
   const dbExplicitIndexes: NormalizedIndex[] = indexList
@@ -198,7 +208,7 @@ function assertTableSchemaParity(rawDb: DatabaseSync, table: SQLiteTable): void 
   }
 
   const fkRows = rawDb
-    .prepare(`PRAGMA foreign_key_list("${cfg.name}")`)
+    .prepare(`PRAGMA foreign_key_list(${quoteSqliteIdentifier(cfg.name)})`)
     .all() as unknown as PragmaForeignKeyRow[];
   const fkGroups = new Map<number, PragmaForeignKeyRow[]>();
   for (const row of fkRows) {
@@ -211,10 +221,20 @@ function assertTableSchemaParity(rawDb: DatabaseSync, table: SQLiteTable): void 
     .map((group) => {
       const sorted = group.toSorted((a, b) => a.seq - b.seq);
       const first = sorted[0];
+      if (!first) {
+        throw new Error(`Empty foreign key group encountered for table "${cfg.name}"`);
+      }
       return {
         columns: sorted.map((row) => row.from),
         foreignTable: first.table,
-        foreignColumns: sorted.map((row) => row.to ?? ""),
+        foreignColumns: sorted.map((row) => {
+          if (row.to === null) {
+            throw new Error(
+              `Implicit target column (to IS NULL) in foreign key on "${cfg.name}" is not supported`,
+            );
+          }
+          return row.to;
+        }),
         onDelete: first.on_delete.toLowerCase(),
         onUpdate: first.on_update.toLowerCase(),
       };
@@ -252,8 +272,8 @@ describe("Drizzle schema parity against migrated SQLite database", () => {
     handle.close();
   });
 
-  it("matches exact table set and PRAGMA metadata for all 4 migrated tables", () => {
-    const schemaTables = [authRateLimits, hydrationEntries, mealEntries, userSettings];
+  it("matches exact table set and PRAGMA metadata for all 5 migrated tables", () => {
+    const schemaTables = [authRateLimits, hydrationEntries, mealEntries, savedFoods, userSettings];
     const dbTableNames = (
       handle.rawDb
         .prepare(
@@ -334,9 +354,15 @@ describe("Drizzle schema parity against migrated SQLite database", () => {
         rawInput: text("raw_input"),
         createdAt: text("created_at").notNull(),
         updatedAt: text("updated_at").notNull(),
+        savedFoodId: text("saved_food_id").references(() => savedFoods.id, {
+          onDelete: "set null",
+        }),
+        loggedAmount: real("logged_amount"),
+        loggedUnit: text("logged_unit"),
       },
       (table) => [
         index("idx_meal_entries_entry_date_logged_at").on(table.entryDate, table.loggedAt),
+        index("idx_meal_entries_saved_food_id_logged_at").on(table.savedFoodId, table.loggedAt),
       ],
     );
     expect(() => assertTableSchemaParity(handle.rawDb, nonPkNotNullMadeNullable)).toThrow(
@@ -361,9 +387,15 @@ describe("Drizzle schema parity against migrated SQLite database", () => {
         rawInput: text("raw_input"),
         createdAt: text("created_at").notNull(),
         updatedAt: text("updated_at").notNull(),
+        savedFoodId: text("saved_food_id").references(() => savedFoods.id, {
+          onDelete: "set null",
+        }),
+        loggedAmount: real("logged_amount"),
+        loggedUnit: text("logged_unit"),
       },
       (table) => [
         index("idx_meal_entries_entry_date_logged_at").on(table.entryDate, table.loggedAt),
+        index("idx_meal_entries_saved_food_id_logged_at").on(table.savedFoodId, table.loggedAt),
       ],
     );
     expect(() => assertTableSchemaParity(handle.rawDb, nonPkNullableMadeNotNull)).toThrow(
@@ -388,9 +420,15 @@ describe("Drizzle schema parity against migrated SQLite database", () => {
         rawInput: text("raw_input"),
         createdAt: text("created_at").notNull(),
         updatedAt: text("updated_at").notNull(),
+        savedFoodId: text("saved_food_id").references(() => savedFoods.id, {
+          onDelete: "set null",
+        }),
+        loggedAmount: real("logged_amount"),
+        loggedUnit: text("logged_unit"),
       },
       (table) => [
         uniqueIndex("idx_meal_entries_entry_date_logged_at").on(table.entryDate, table.loggedAt),
+        index("idx_meal_entries_saved_food_id_logged_at").on(table.savedFoodId, table.loggedAt),
       ],
     );
     expect(() => assertTableSchemaParity(handle.rawDb, wrongIndexUniqueness)).toThrow(
@@ -498,6 +536,92 @@ describe("Drizzle schema parity against migrated SQLite database", () => {
     });
     expect(() => assertTableSchemaParity(handle.rawDb, wrongTargetTable)).toThrow(
       /Foreign key parity mismatch/i,
+    );
+  });
+
+  it("detects FK drift on migrated meal_entries -> saved_foods and enforces S2 PRAGMA hardening", () => {
+    const mealMissingFk = sqliteTable(
+      "meal_entries",
+      {
+        id: text("id").primaryKey(),
+        clientRequestId: text("client_request_id").notNull().unique(),
+        entryDate: text("entry_date").notNull(),
+        loggedAt: text("logged_at").notNull(),
+        mealSlot: text("meal_slot"),
+        name: text("name").notNull(),
+        kcal: integer("kcal").notNull(),
+        proteinG: real("protein_g").notNull().default(0),
+        carbsG: real("carbs_g").notNull().default(0),
+        fatG: real("fat_g").notNull().default(0),
+        source: text("source").notNull(),
+        assumption: text("assumption"),
+        rawInput: text("raw_input"),
+        createdAt: text("created_at").notNull(),
+        updatedAt: text("updated_at").notNull(),
+        savedFoodId: text("saved_food_id"),
+        loggedAmount: real("logged_amount"),
+        loggedUnit: text("logged_unit"),
+      },
+      (table) => [
+        index("idx_meal_entries_entry_date_logged_at").on(table.entryDate, table.loggedAt),
+        index("idx_meal_entries_saved_food_id_logged_at").on(table.savedFoodId, table.loggedAt),
+      ],
+    );
+    expect(() => assertTableSchemaParity(handle.rawDb, mealMissingFk)).toThrow(
+      /Foreign key parity mismatch/i,
+    );
+
+    const mealCascadeFk = sqliteTable(
+      "meal_entries",
+      {
+        id: text("id").primaryKey(),
+        clientRequestId: text("client_request_id").notNull().unique(),
+        entryDate: text("entry_date").notNull(),
+        loggedAt: text("logged_at").notNull(),
+        mealSlot: text("meal_slot"),
+        name: text("name").notNull(),
+        kcal: integer("kcal").notNull(),
+        proteinG: real("protein_g").notNull().default(0),
+        carbsG: real("carbs_g").notNull().default(0),
+        fatG: real("fat_g").notNull().default(0),
+        source: text("source").notNull(),
+        assumption: text("assumption"),
+        rawInput: text("raw_input"),
+        createdAt: text("created_at").notNull(),
+        updatedAt: text("updated_at").notNull(),
+        savedFoodId: text("saved_food_id").references(() => savedFoods.id, {
+          onDelete: "cascade",
+        }),
+        loggedAmount: real("logged_amount"),
+        loggedUnit: text("logged_unit"),
+      },
+      (table) => [
+        index("idx_meal_entries_entry_date_logged_at").on(table.entryDate, table.loggedAt),
+        index("idx_meal_entries_saved_food_id_logged_at").on(table.savedFoodId, table.loggedAt),
+      ],
+    );
+    expect(() => assertTableSchemaParity(handle.rawDb, mealCascadeFk)).toThrow(
+      /Foreign key parity mismatch/i,
+    );
+
+    handle.rawDb.exec(`
+      CREATE TABLE "quoted""table" (id TEXT PRIMARY KEY);
+      CREATE TABLE implicit_fk_child (
+        id TEXT PRIMARY KEY,
+        parent_id TEXT REFERENCES parity_parents
+      );
+    `);
+    const quotedTable = sqliteTable('quoted"table', {
+      id: text("id").primaryKey(),
+    });
+    expect(() => assertTableSchemaParity(handle.rawDb, quotedTable)).not.toThrow();
+
+    const implicitFkChild = sqliteTable("implicit_fk_child", {
+      id: text("id").primaryKey(),
+      parentId: text("parent_id"),
+    });
+    expect(() => assertTableSchemaParity(handle.rawDb, implicitFkChild)).toThrow(
+      /Implicit target column/i,
     );
   });
 });

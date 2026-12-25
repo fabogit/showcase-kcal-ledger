@@ -9,6 +9,11 @@ import {
   compareTimestampedEntries,
   createEntryIdSchema,
 } from "./primitives.ts";
+import {
+  ReferenceUnitSchema,
+  SavedFoodIdSchema,
+  createPositiveAmountSchema,
+} from "./savedFoods.ts";
 import { UserSettingsSchema } from "./settings.ts";
 
 export { CLIENT_REQUEST_ID_MAX, IsoDateSchema };
@@ -36,6 +41,9 @@ export const MEAL_FIELDS = [
   "source",
   "assumption",
   "rawInput",
+  "savedFoodId",
+  "loggedAmount",
+  "loggedUnit",
 ] as const;
 
 export type MealField = (typeof MEAL_FIELDS)[number];
@@ -88,6 +96,8 @@ const optionalRawInputSchema = z
   .nullable()
   .transform((value) => (value && value.length > 0 ? value : null));
 
+const loggedAmountSchema = createPositiveAmountSchema("Logged amount");
+
 export const MealEntrySchema = z.strictObject({
   id: MealIdSchema,
   clientRequestId: z.string().min(1).max(CLIENT_REQUEST_ID_MAX),
@@ -104,25 +114,48 @@ export const MealEntrySchema = z.strictObject({
   rawInput: z.string().max(MEAL_RAW_INPUT_MAX).nullable(),
   createdAt: z.iso.datetime(),
   updatedAt: z.iso.datetime(),
+  savedFoodId: SavedFoodIdSchema.nullable(),
+  loggedAmount: loggedAmountSchema.nullable(),
+  loggedUnit: ReferenceUnitSchema.nullable(),
 });
 export type MealEntry = z.infer<typeof MealEntrySchema>;
 
-export const CreateMealRequestSchema = z.strictObject({
-  clientRequestId: ClientRequestIdSchema,
-  entryDate: IsoDateSchema,
-  loggedAt: z.iso
-    .datetime({ error: "Logged timestamp must be an ISO-8601 UTC datetime." })
-    .optional(),
-  mealSlot: MealSlotSchema.nullable().optional().default(null),
-  name: mealNameSchema,
-  kcal: mealKcalSchema,
-  proteinG: macroGramsSchema("Protein"),
-  carbsG: macroGramsSchema("Carbs"),
-  fatG: macroGramsSchema("Fat"),
-  source: MealSourceSchema.optional().default("user"),
-  assumption: optionalAssumptionSchema.optional().default(null),
-  rawInput: optionalRawInputSchema.optional().default(null),
-});
+export const CreateMealRequestSchema = z
+  .strictObject({
+    clientRequestId: ClientRequestIdSchema,
+    entryDate: IsoDateSchema,
+    loggedAt: z.iso
+      .datetime({ error: "Logged timestamp must be an ISO-8601 UTC datetime." })
+      .optional(),
+    mealSlot: MealSlotSchema.nullable().optional().default(null),
+    name: mealNameSchema,
+    kcal: mealKcalSchema,
+    proteinG: macroGramsSchema("Protein"),
+    carbsG: macroGramsSchema("Carbs"),
+    fatG: macroGramsSchema("Fat"),
+    source: MealSourceSchema.optional().default("user"),
+    assumption: optionalAssumptionSchema.optional().default(null),
+    rawInput: optionalRawInputSchema.optional().default(null),
+    savedFoodId: SavedFoodIdSchema.nullable().optional().default(null),
+    loggedAmount: loggedAmountSchema.nullable().optional().default(null),
+    loggedUnit: ReferenceUnitSchema.nullable().optional().default(null),
+  })
+  .superRefine((data, ctx) => {
+    if ((data.loggedAmount === null) !== (data.loggedUnit === null)) {
+      ctx.addIssue({
+        code: "custom",
+        path: [data.loggedAmount === null ? "loggedAmount" : "loggedUnit"],
+        message: "Logged amount and logged unit must be provided together.",
+      });
+    }
+    if (data.savedFoodId !== null && data.source !== "saved_food") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["savedFoodId"],
+        message: "Saved food ID can only be set when source is saved_food.",
+      });
+    }
+  });
 export type CreateMealRequest = z.input<typeof CreateMealRequestSchema>;
 export type ParsedCreateMealRequest = z.output<typeof CreateMealRequestSchema>;
 
@@ -139,9 +172,30 @@ export const UpdateMealRequestSchema = z
     carbsG: macroGramsSchema("Carbs").optional(),
     fatG: macroGramsSchema("Fat").optional(),
     assumption: optionalAssumptionSchema.optional(),
+    loggedAmount: loggedAmountSchema.nullable().optional(),
+    loggedUnit: ReferenceUnitSchema.nullable().optional(),
   })
   .refine((data) => Object.values(data).some((value) => value !== undefined), {
     message: "Provide at least one field to update.",
+  })
+  .superRefine((data, ctx) => {
+    const hasAmount = data.loggedAmount !== undefined;
+    const hasUnit = data.loggedUnit !== undefined;
+    if (hasAmount !== hasUnit) {
+      ctx.addIssue({
+        code: "custom",
+        path: [hasAmount ? "loggedUnit" : "loggedAmount"],
+        message: "Logged amount and logged unit must be updated together.",
+      });
+      return;
+    }
+    if (hasAmount && hasUnit && (data.loggedAmount === null) !== (data.loggedUnit === null)) {
+      ctx.addIssue({
+        code: "custom",
+        path: [data.loggedAmount === null ? "loggedAmount" : "loggedUnit"],
+        message: "Logged amount and logged unit must both be set or both be null.",
+      });
+    }
   });
 export type UpdateMealRequest = z.input<typeof UpdateMealRequestSchema>;
 export type ParsedUpdateMealRequest = z.output<typeof UpdateMealRequestSchema>;
@@ -204,6 +258,7 @@ export function normalizeCreateMealPayload(
     fatG: normalizeZero(input.fatG),
     assumption: normalizeNullableText(input.assumption),
     rawInput: normalizeNullableText(input.rawInput),
+    loggedAmount: input.loggedAmount === null ? null : normalizeZero(input.loggedAmount),
   };
 }
 
@@ -227,6 +282,13 @@ export function normalizeUpdateMealPayload(
   if (input.fatG !== undefined) normalized.fatG = normalizeZero(input.fatG);
   if (input.assumption !== undefined) {
     normalized.assumption = normalizeNullableText(input.assumption);
+  }
+  if (input.loggedAmount !== undefined) {
+    normalized.loggedAmount =
+      input.loggedAmount === null ? null : normalizeZero(input.loggedAmount);
+  }
+  if (input.loggedUnit !== undefined) {
+    normalized.loggedUnit = input.loggedUnit;
   }
   return normalized;
 }

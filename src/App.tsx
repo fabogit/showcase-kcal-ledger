@@ -3,6 +3,7 @@ import { ApiRepository } from "./data/apiRepository.ts";
 import { fetchAuthStatus, loginOwner, logoutOwner } from "./data/authClient.ts";
 import { DiaryView } from "./views/DiaryView.tsx";
 import { LoginView } from "./views/LoginView.tsx";
+import { SavedFoodsView } from "./views/SavedFoodsView.tsx";
 import { SettingsView } from "./views/SettingsView.tsx";
 
 type SessionState = "loading" | "login" | "owner";
@@ -45,6 +46,7 @@ export function App() {
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
   const [statusAttempt, setStatusAttempt] = useState(0);
   const [activeTab, setActiveTab] = useState<TabKey>("diary");
+  const [pendingDiaryDate, setPendingDiaryDate] = useState<string | undefined>(undefined);
   const [theme, setTheme] = useState<"light" | "dark">(readInitialTheme);
   const [loggingOut, setLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState<string | null>(null);
@@ -90,14 +92,25 @@ export function App() {
     await loginOwner(passphrase);
     setSessionNotice(null);
     setLogoutError(null);
+    setPendingDiaryDate(undefined);
     setActiveTab("diary");
     setSessionState("owner");
+  }, []);
+
+  const handleOpenDiaryDate = useCallback((targetDate: string) => {
+    setPendingDiaryDate(targetDate);
+    setActiveTab("diary");
+  }, []);
+
+  const handleConsumePendingDiaryDate = useCallback(() => {
+    setPendingDiaryDate(undefined);
   }, []);
 
   const handleUnauthorized = useCallback(() => {
     setServerConfigured(true);
     setStatusError(null);
     setLogoutError(null);
+    setPendingDiaryDate(undefined);
     setSessionNotice(SESSION_EXPIRED_NOTICE);
     setSessionState("login");
   }, []);
@@ -111,6 +124,7 @@ export function App() {
     try {
       await logoutOwner();
       setSessionNotice(null);
+      setPendingDiaryDate(undefined);
       setSessionState("login");
     } catch {
       setLogoutError("Unable to clear server session. Check your connection and try again.");
@@ -189,7 +203,12 @@ export function App() {
         ) : null}
 
         {activeTab === "diary" ? (
-          <DiaryView repository={repository} onUnauthorized={handleUnauthorized} />
+          <DiaryView
+            repository={repository}
+            onUnauthorized={handleUnauthorized}
+            initialDate={pendingDiaryDate}
+            onConsumeInitialDate={handleConsumePendingDiaryDate}
+          />
         ) : activeTab === "settings" ? (
           <SettingsView
             repository={repository}
@@ -198,14 +217,11 @@ export function App() {
             onUnauthorized={handleUnauthorized}
           />
         ) : (
-          <section className="m3-card stack-sm" aria-labelledby="active-tab-heading">
-            <h2 id="active-tab-heading" className="section-title">
-              {TAB_TITLES[activeTab]}
-            </h2>
-            <p className="muted-text">
-              Reusable personal food templates and portion scaling arrive in Milestone M3.
-            </p>
-          </section>
+          <SavedFoodsView
+            repository={repository}
+            onUnauthorized={handleUnauthorized}
+            onOpenDiary={handleOpenDiaryDate}
+          />
         )}
       </main>
 
