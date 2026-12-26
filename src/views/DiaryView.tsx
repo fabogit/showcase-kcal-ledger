@@ -183,6 +183,11 @@ export function DiaryView({
   onConsumeInitialDate,
 }: DiaryViewProps) {
   const [selectedDate, setSelectedDate] = useState<string | undefined>(initialDate);
+  const [syncedInitialDate, setSyncedInitialDate] = useState<string | undefined>(initialDate);
+  if (initialDate !== undefined && initialDate !== syncedInitialDate) {
+    setSyncedInitialDate(initialDate);
+    setSelectedDate(initialDate);
+  }
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -531,8 +536,9 @@ export function DiaryView({
         return;
       }
       if (error instanceof ApiError && (error.status === 400 || error.status === 409)) {
-        setSaveFoodFieldErrors(mapServerSavedFoodFieldErrors(error));
-        setSaveFoodError(error.message);
+        const mapped = mapServerSavedFoodFieldErrors(error);
+        setSaveFoodFieldErrors(mapped);
+        setSaveFoodError(Object.keys(mapped).length > 0 ? null : error.message);
       } else {
         setSaveFoodError("Unable to save food. Check your connection and retry.");
       }
@@ -1317,6 +1323,7 @@ export function DiaryView({
                                 type="button"
                                 className="m3-btn-outlined"
                                 aria-label={`Save ${meal.name} as Saved Food`}
+                                disabled={isSavingFood}
                                 onClick={() => handleStartSaveAsFood(meal)}
                               >
                                 Save as Saved Food

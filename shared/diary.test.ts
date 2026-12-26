@@ -167,6 +167,34 @@ describe("shared diary Zod v4 schemas", () => {
         loggedUnit: "g",
       }).success,
     ).toBe(true);
+
+    // Persisted MealEntrySchema enforces (loggedAmount === null) === (loggedUnit === null).
+    const basePersistedMeal = {
+      id: "m-half-null",
+      clientRequestId: "11111111-1111-4111-8111-111111111111",
+      entryDate: "2026-06-15",
+      loggedAt: "2026-06-15T08:00:00.000Z",
+      mealSlot: "breakfast" as const,
+      name: "Bad Snapshot",
+      kcal: 157,
+      proteinG: 13.9,
+      carbsG: 0.8,
+      fatG: 10.5,
+      source: "saved_food" as const,
+      assumption: null,
+      rawInput: null,
+      createdAt: "2026-06-15T08:00:00.000Z",
+      updatedAt: "2026-06-15T08:00:00.000Z",
+      savedFoodId: null,
+    };
+    expect(
+      MealEntrySchema.safeParse({ ...basePersistedMeal, loggedAmount: 110, loggedUnit: null })
+        .success,
+    ).toBe(false);
+    expect(
+      MealEntrySchema.safeParse({ ...basePersistedMeal, loggedAmount: null, loggedUnit: "g" })
+        .success,
+    ).toBe(false);
   });
 
   it("validates DailySnapshotSchema with populated HydrationEntry items and rejects malformed hydration entries", () => {

@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CreateMealRequestSchema,
+  MEAL_KCAL_MAX,
+  MEAL_MACRO_MAX,
   extractMealFieldErrors,
   normalizeCreateMealPayload,
   type MealSlot,
@@ -15,7 +17,9 @@ import {
   scaleSavedFoodNutrition,
 } from "../../shared/nutrition.ts";
 import {
+  SAVED_FOOD_AMOUNT_MAX,
   SAVED_FOOD_FIELDS,
+  SAVED_FOOD_SEARCH_MAX,
   type SavedFoodField,
   type SavedFoodFieldErrors,
   type SavedFoodListItem,
@@ -39,8 +43,17 @@ export interface SavedFoodsViewProps {
 
 type LogScaleMode = "amount" | "serving";
 
+interface EditState {
+  foodId: string;
+  values: SavedFoodFormValues;
+  fieldErrors: SavedFoodFieldErrors;
+  error: string | null;
+  submitting: boolean;
+}
+
 interface LogState {
   foodId: string;
+  clientRequestId: string;
   mode: LogScaleMode;
   quantity: string;
   entryDate: string;
@@ -101,18 +114,13 @@ export function SavedFoodsView({ repository, onUnauthorized, onOpenDiary }: Save
   const [createError, setCreateError] = useState<string | null>(null);
   const [createSubmitting, setCreateSubmitting] = useState(false);
 
-  const [editingFoodId, setEditingFoodId] = useState<string | null>(null);
-  const [editValues, setEditValues] = useState<SavedFoodFormValues | null>(null);
-  const [editFieldErrors, setEditFieldErrors] = useState<SavedFoodFieldErrors>({});
-  const [editError, setEditError] = useState<string | null>(null);
-  const [editSubmitting, setEditSubmitting] = useState(false);
+  const [editState, setEditState] = useState<EditState | null>(null);
 
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingFoodId, setDeletingFoodId] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<{ foodId: string; message: string } | null>(null);
 
   const [logState, setLogState] = useState<LogState | null>(null);
-  const pendingLogRequestIdRef = useRef<string | null>(null);
 
   const requestSeqRef = useRef(0);
   const mountedRef = useRef(true);
@@ -126,26 +134,13 @@ export function SavedFoodsView({ repository, onUnauthorized, onOpenDiary }: Save
     };
   }, []);
 
-  function reconcileInlinePanels(nextItems: SavedFoodListItem[]) {
+  const reconcileInlinePanels = useCallback((nextItems: SavedFoodListItem[]) => {
     const visibleIds = new Set(nextItems.map((item) => item.id));
-    setEditingFoodId((prev) => {
-      if (prev && !visibleIds.has(prev)) {
-        setEditValues(null);
-        setEditFieldErrors({});
-        setEditError(null);
-        return null;
-      }
-      return prev;
-    });
+    setEditState((prev) => (prev && !visibleIds.has(prev.foodId) ? null : prev));
     setConfirmDeleteId((prev) => (prev && !visibleIds.has(prev) ? null : prev));
-    setLogState((prev) => {
-      if (prev && !visibleIds.has(prev.foodId)) {
-        pendingLogRequestIdRef.current = null;
-        return null;
-      }
-      return prev;
-    });
-  }
+    setDeleteError((prev) => (prev && !visibleIds.has(prev.foodId) ? null : prev));
+    setLogState((prev) => (prev && !visibleIds.has(prev.foodId) ? null : prev));
+  }, []);
 
   // Coordinated initial load: if EITHER getSavedFoods() or getSettings() fails, surface Retry.
   useEffect(() => {
@@ -160,6 +155,7 @@ export function SavedFoodsView({ repository, onUnauthorized, onOpenDiary }: Save
         }
         initializedRef.current = true;
         activeQueryRef.current = "";
+        setActiveQuery("");
         setItems(loadedItems);
         setOwnerTimeZone(settings.timezone);
         setLoadError(null);
@@ -182,9 +178,9 @@ export function SavedFoodsView({ repository, onUnauthorized, onOpenDiary }: Save
     return () => {
       active = false;
     };
-  }, [repository, initAttempt, onUnauthorized]);
+  }, [repository, initAttempt, onUnauthorized, reconcileInlinePanels]);
 
-  // Debounced search fetch after initial load succeeds.
+  // Debounced search fetch after initial load succeeds; activeQuery updates ONLY after success.
   useEffect(() => {
     if (!initializedRef.current) {
       return;
@@ -194,8 +190,6 @@ export function SavedFoodsView({ repository, onUnauthorized, onOpenDiary }: Save
       if (trimmed === activeQueryRef.current) {
         return;
       }
-      activeQueryRef.current = trimmed;
-      setActiveQuery(trimmed);
 
       const seq = requestSeqRef.current + 1;
       requestSeqRef.current = seq;
@@ -205,6 +199,8 @@ export function SavedFoodsView({ repository, onUnauthorized, onOpenDiary }: Save
           if (!mountedRef.current || requestSeqRef.current !== seq) {
             return;
           }
+          activeQueryRef.current = trimmed;
+          setActiveQuery(trimmed);
           setItems(nextItems);
           setSearchError(null);
           reconcileInlinePanels(nextItems);
@@ -217,14 +213,18 @@ export function SavedFoodsView({ repository, onUnauthorized, onOpenDiary }: Save
             onUnauthorized();
             return;
           }
-          setSearchError("Unable to search Saved Foods. Check your connection and retry.");
+          if (error instanceof ApiError && error.status === 400) {
+            setSearchError(error.message);
+          } else {
+            setSearchError("Unable to search Saved Foods. Check your connection and retry.");
+          }
         });
     }, SEARCH_DEBOUNCE_MS);
 
     return () => {
       clearTimeout(timer);
     };
-  }, [searchInput, repository, onUnauthorized]);
+  }, [searchInput, repository, onUnauthorized, reconcileInlinePanels]);
 
   async function refreshList(queryOverride?: string): Promise<void> {
     const queryToUse = queryOverride !== undefined ? queryOverride : activeQueryRef.current;
@@ -235,6 +235,8 @@ export function SavedFoodsView({ repository, onUnauthorized, onOpenDiary }: Save
       if (!mountedRef.current || requestSeqRef.current !== seq) {
         return;
       }
+      activeQueryRef.current = queryToUse;
+      setActiveQuery(queryToUse);
       setItems(nextItems);
       setSearchError(null);
       reconcileInlinePanels(nextItems);
@@ -246,7 +248,11 @@ export function SavedFoodsView({ repository, onUnauthorized, onOpenDiary }: Save
         onUnauthorized();
         return;
       }
-      setSearchError("Unable to refresh Saved Foods. Check your connection and retry.");
+      if (error instanceof ApiError && error.status === 400) {
+        setSearchError(error.message);
+      } else {
+        setSearchError("Unable to refresh Saved Foods. Check your connection and retry.");
+      }
     }
   }
 
@@ -258,9 +264,7 @@ export function SavedFoodsView({ repository, onUnauthorized, onOpenDiary }: Save
 
   function handleClearSearch() {
     setSearchInput("");
-    if (activeQueryRef.current !== "") {
-      activeQueryRef.current = "";
-      setActiveQuery("");
+    if (activeQueryRef.current !== "" || searchError !== null) {
       void refreshList("");
     }
   }
@@ -319,8 +323,9 @@ export function SavedFoodsView({ repository, onUnauthorized, onOpenDiary }: Save
         return;
       }
       if (error instanceof ApiError && (error.status === 400 || error.status === 409)) {
-        setCreateFieldErrors(mapServerSavedFoodFieldErrors(error));
-        setCreateError(error.message);
+        const mapped = mapServerSavedFoodFieldErrors(error);
+        setCreateFieldErrors(mapped);
+        setCreateError(Object.keys(mapped).length > 0 ? null : error.message);
       } else {
         setCreateError("Unable to save food. Check your connection and retry.");
       }
@@ -332,52 +337,62 @@ export function SavedFoodsView({ repository, onUnauthorized, onOpenDiary }: Save
   }
 
   function handleStartEdit(food: SavedFoodListItem) {
-    setEditingFoodId(food.id);
-    setEditValues(savedFoodToFormValues(food));
-    setEditFieldErrors({});
-    setEditError(null);
+    setEditState({
+      foodId: food.id,
+      values: savedFoodToFormValues(food),
+      fieldErrors: {},
+      error: null,
+      submitting: false,
+    });
     setConfirmDeleteId(null);
     setDeleteError(null);
     setLogState(null);
-    pendingLogRequestIdRef.current = null;
   }
 
   function handleEditChange<K extends keyof SavedFoodFormValues>(
     field: K,
     value: SavedFoodFormValues[K],
   ) {
-    setEditValues((prev) => (prev ? { ...prev, [field]: value } : prev));
-    setEditError(null);
-    if (field in editFieldErrors) {
-      setEditFieldErrors((prev) => {
-        const next = { ...prev };
-        delete next[field as SavedFoodField];
-        return next;
-      });
-    }
+    setEditState((prev) => {
+      if (!prev) {
+        return prev;
+      }
+      const nextErrors = { ...prev.fieldErrors };
+      delete nextErrors[field as SavedFoodField];
+      return {
+        ...prev,
+        values: { ...prev.values, [field]: value },
+        fieldErrors: nextErrors,
+        error: null,
+      };
+    });
   }
 
   async function handleSubmitEdit(foodId: string): Promise<void> {
-    if (!editValues || editSubmitting) {
+    if (!editState || editState.foodId !== foodId || editState.submitting) {
       return;
     }
-    const parsed = parseSavedFoodFormValues(editValues);
+    const parsed = parseSavedFoodFormValues(editState.values);
     if (!parsed.payload) {
-      setEditFieldErrors(parsed.errors);
-      setEditError(parsed.summaryError ?? null);
+      setEditState((prev) =>
+        prev && prev.foodId === foodId
+          ? { ...prev, fieldErrors: parsed.errors, error: parsed.summaryError ?? null }
+          : prev,
+      );
       return;
     }
 
-    setEditFieldErrors({});
-    setEditError(null);
-    setEditSubmitting(true);
+    setEditState((prev) =>
+      prev && prev.foodId === foodId
+        ? { ...prev, fieldErrors: {}, error: null, submitting: true }
+        : prev,
+    );
     try {
       const updated = await repository.updateSavedFood(foodId, parsed.payload);
       if (!mountedRef.current) {
         return;
       }
-      setEditingFoodId(null);
-      setEditValues(null);
+      setEditState(null);
       setStatusBanner({ message: `Updated "${updated.name}".` });
       await refreshList();
     } catch (error: unknown) {
@@ -388,15 +403,36 @@ export function SavedFoodsView({ repository, onUnauthorized, onOpenDiary }: Save
         onUnauthorized();
         return;
       }
-      if (error instanceof ApiError && (error.status === 400 || error.status === 409)) {
-        setEditFieldErrors(mapServerSavedFoodFieldErrors(error));
-        setEditError(error.message);
-      } else {
-        setEditError("Unable to update Saved Food. Check your connection and retry.");
+      if (error instanceof ApiError && error.status === 404) {
+        setEditState(null);
+        setStatusBanner({
+          message: "This Saved Food no longer exists. The list has been refreshed.",
+        });
+        await refreshList();
+        return;
       }
-    } finally {
-      if (mountedRef.current) {
-        setEditSubmitting(false);
+      if (error instanceof ApiError && (error.status === 400 || error.status === 409)) {
+        const mapped = mapServerSavedFoodFieldErrors(error);
+        setEditState((prev) =>
+          prev && prev.foodId === foodId
+            ? {
+                ...prev,
+                fieldErrors: mapped,
+                error: Object.keys(mapped).length > 0 ? null : error.message,
+                submitting: false,
+              }
+            : prev,
+        );
+      } else {
+        setEditState((prev) =>
+          prev && prev.foodId === foodId
+            ? {
+                ...prev,
+                error: "Unable to update Saved Food. Check your connection and retry.",
+                submitting: false,
+              }
+            : prev,
+        );
       }
     }
   }
@@ -423,6 +459,15 @@ export function SavedFoodsView({ repository, onUnauthorized, onOpenDiary }: Save
         onUnauthorized();
         return;
       }
+      if (error instanceof ApiError && error.status === 404) {
+        setConfirmDeleteId(null);
+        setDeleteError(null);
+        setStatusBanner({
+          message: "This Saved Food no longer exists. The list has been refreshed.",
+        });
+        await refreshList();
+        return;
+      }
       setDeleteError({
         foodId: food.id,
         message: "Unable to delete Saved Food. Check your connection and retry.",
@@ -437,9 +482,9 @@ export function SavedFoodsView({ repository, onUnauthorized, onOpenDiary }: Save
   function handleOpenLogPanel(food: SavedFoodListItem) {
     const now = new Date();
     const defaultMode: LogScaleMode = food.defaultServingAmount !== null ? "serving" : "amount";
-    pendingLogRequestIdRef.current = crypto.randomUUID();
     setLogState({
       foodId: food.id,
+      clientRequestId: crypto.randomUUID(),
       mode: defaultMode,
       quantity: defaultMode === "serving" ? "1" : String(food.referenceAmount),
       entryDate: getLocalDateString(now, ownerTimeZone),
@@ -448,18 +493,24 @@ export function SavedFoodsView({ repository, onUnauthorized, onOpenDiary }: Save
       error: null,
       canRetry: false,
     });
-    setEditingFoodId(null);
-    setEditValues(null);
+    setEditState(null);
     setConfirmDeleteId(null);
     setDeleteError(null);
     setStatusBanner(null);
   }
 
-  function updateLogState(patch: Partial<LogState>, rotateKey: boolean) {
-    if (rotateKey) {
-      pendingLogRequestIdRef.current = crypto.randomUUID();
-    }
-    setLogState((prev) => (prev ? { ...prev, ...patch } : prev));
+  function updateLogState(patch: Partial<Omit<LogState, "clientRequestId">>, rotateKey: boolean) {
+    const nextRequestId = rotateKey ? crypto.randomUUID() : null;
+    setLogState((prev) => {
+      if (!prev) {
+        return prev;
+      }
+      return {
+        ...prev,
+        ...patch,
+        clientRequestId: nextRequestId ?? prev.clientRequestId,
+      };
+    });
   }
 
   const activeLogFood = useMemo(
@@ -497,6 +548,22 @@ export function SavedFoodsView({ repository, onUnauthorized, onOpenDiary }: Save
 
     try {
       const scaled = scaleSavedFoodNutrition(activeLogFood, resolvedAmount);
+      if (scaled.loggedAmount <= 0) {
+        return { error: "Quantity is too small to log (rounds to 0)." };
+      }
+      if (scaled.loggedAmount > SAVED_FOOD_AMOUNT_MAX) {
+        return { error: `Logged amount must be at most ${SAVED_FOOD_AMOUNT_MAX}.` };
+      }
+      if (scaled.kcal > MEAL_KCAL_MAX) {
+        return { error: `Calories must be between 0 and ${MEAL_KCAL_MAX} kcal.` };
+      }
+      if (
+        scaled.proteinG > MEAL_MACRO_MAX ||
+        scaled.carbsG > MEAL_MACRO_MAX ||
+        scaled.fatG > MEAL_MACRO_MAX
+      ) {
+        return { error: `Macros must be between 0 and ${MEAL_MACRO_MAX} g.` };
+      }
       const consistency = checkMacroCalorieConsistency(
         scaled.kcal,
         scaled.proteinG,
@@ -520,11 +587,8 @@ export function SavedFoodsView({ repository, onUnauthorized, onOpenDiary }: Save
       return;
     }
 
-    const clientRequestId = pendingLogRequestIdRef.current ?? crypto.randomUUID();
-    pendingLogRequestIdRef.current = clientRequestId;
-
     const validated = CreateMealRequestSchema.safeParse({
-      clientRequestId,
+      clientRequestId: logState.clientRequestId,
       entryDate: logState.entryDate,
       mealSlot: logState.mealSlot === "" ? null : logState.mealSlot,
       name: food.name,
@@ -551,7 +615,6 @@ export function SavedFoodsView({ repository, onUnauthorized, onOpenDiary }: Save
       if (!mountedRef.current) {
         return;
       }
-      pendingLogRequestIdRef.current = null;
       setLogState(null);
       setStatusBanner({
         message: `Logged "${created.name}" (${logPreview.scaled.loggedAmount} ${food.referenceUnit}) to ${created.entryDate}.`,
@@ -569,7 +632,7 @@ export function SavedFoodsView({ repository, onUnauthorized, onOpenDiary }: Save
       if (error instanceof ApiError && error.status === 400) {
         updateLogState({ submitting: false, error: error.message, canRetry: false }, false);
       } else {
-        // Keep pendingLogRequestIdRef intact so Retry replays the exact same idempotency key.
+        // Keep logState.clientRequestId intact so Retry replays the exact same idempotency key.
         updateLogState(
           {
             submitting: false,
@@ -608,16 +671,18 @@ export function SavedFoodsView({ repository, onUnauthorized, onOpenDiary }: Save
     );
   }
 
+  const bannerTargetDate = statusBanner?.targetDate;
+
   return (
     <div className="stack-md">
       {statusBanner ? (
         <div className="m3-banner-success diary-status-banner">
           <output>{statusBanner.message}</output>
-          {statusBanner.targetDate && onOpenDiary ? (
+          {bannerTargetDate && onOpenDiary ? (
             <button
               type="button"
               className="m3-btn-outlined"
-              onClick={() => onOpenDiary(statusBanner.targetDate as string)}
+              onClick={() => onOpenDiary(bannerTargetDate)}
             >
               Open Diary
             </button>
@@ -626,8 +691,8 @@ export function SavedFoodsView({ repository, onUnauthorized, onOpenDiary }: Save
       ) : null}
 
       <section className="m3-card stack-md" aria-labelledby="saved-foods-heading">
-        <div className="row-between">
-          <div className="stack-xs">
+        <div className="saved-food-card-header">
+          <div className="stack-xs saved-food-card-title">
             <h2 id="saved-foods-heading" className="section-title">
               Saved Foods
             </h2>
@@ -650,6 +715,7 @@ export function SavedFoodsView({ repository, onUnauthorized, onOpenDiary }: Save
             <input
               id="saved-foods-search"
               type="search"
+              maxLength={SAVED_FOOD_SEARCH_MAX}
               placeholder="Search by name..."
               className="m3-input"
               value={searchInput}
@@ -702,7 +768,7 @@ export function SavedFoodsView({ repository, onUnauthorized, onOpenDiary }: Save
           </div>
         ) : null}
 
-        {items.length === 0 ? (
+        {!searchError && items.length === 0 ? (
           <p className="muted-text">
             {activeQuery
               ? `No Saved Foods match "${activeQuery}".`
@@ -714,36 +780,33 @@ export function SavedFoodsView({ repository, onUnauthorized, onOpenDiary }: Save
       {items.length > 0 ? (
         <ul className="saved-foods-list stack-sm">
           {items.map((food) => {
-            const isEditing = editingFoodId === food.id && editValues !== null;
+            const isEditing = editState !== null && editState.foodId === food.id;
             const isConfirmingDelete = confirmDeleteId === food.id;
             const isDeleting = deletingFoodId === food.id;
             const isLogging = logState?.foodId === food.id;
             const itemDeleteError = deleteError?.foodId === food.id ? deleteError.message : null;
+            const logQtyHasError = Boolean(logPreview && "error" in logPreview);
+            const logQtyErrorId = `log-qty-${food.id}-error`;
 
             return (
               <li key={food.id} className="m3-card stack-sm">
                 {isEditing ? (
                   <SavedFoodForm
                     idPrefix={`edit-saved-food-${food.id}`}
-                    values={editValues}
-                    fieldErrors={editFieldErrors}
-                    submitError={editError}
-                    submitting={editSubmitting}
+                    values={editState.values}
+                    fieldErrors={editState.fieldErrors}
+                    submitError={editState.error}
+                    submitting={editState.submitting}
                     submitLabel="Save changes"
                     submittingLabel="Saving..."
                     onChange={handleEditChange}
                     onSubmit={() => handleSubmitEdit(food.id)}
-                    onCancel={() => {
-                      setEditingFoodId(null);
-                      setEditValues(null);
-                      setEditFieldErrors({});
-                      setEditError(null);
-                    }}
+                    onCancel={() => setEditState(null)}
                   />
                 ) : (
                   <>
-                    <div className="row-between">
-                      <div className="stack-xs">
+                    <div className="saved-food-card-header">
+                      <div className="stack-xs saved-food-card-title">
                         <strong>{food.name}</strong>
                         <span className="muted-text diary-tabular">
                           P {roundMacroG(food.proteinG)}g · C {roundMacroG(food.carbsG)}g · F{" "}
@@ -757,12 +820,12 @@ export function SavedFoodsView({ repository, onUnauthorized, onOpenDiary }: Save
 
                     <div className="diary-chip-row">
                       {food.defaultServingAmount !== null ? (
-                        <span className="m3-chip">
+                        <span className="m3-chip m3-chip-wrap">
                           1 {food.defaultServingLabel ?? "serving"} = {food.defaultServingAmount}{" "}
                           {food.referenceUnit}
                         </span>
                       ) : food.defaultServingLabel ? (
-                        <span className="m3-chip">{food.defaultServingLabel}</span>
+                        <span className="m3-chip m3-chip-wrap">{food.defaultServingLabel}</span>
                       ) : null}
                       {food.usageCount > 0 ? (
                         <span className="m3-chip diary-tabular">
@@ -832,6 +895,8 @@ export function SavedFoodsView({ repository, onUnauthorized, onOpenDiary }: Save
                               className="m3-input"
                               value={logState.quantity}
                               disabled={logState.submitting}
+                              aria-invalid={logQtyHasError || undefined}
+                              aria-describedby={logQtyHasError ? logQtyErrorId : undefined}
                               onChange={(event) =>
                                 updateLogState(
                                   { quantity: event.target.value, error: null, canRetry: false },
@@ -891,8 +956,8 @@ export function SavedFoodsView({ repository, onUnauthorized, onOpenDiary }: Save
 
                         {logPreview && !("error" in logPreview) ? (
                           <div className="stack-sm">
-                            <div className="row-between">
-                              <span className="muted-text diary-tabular">
+                            <div className="saved-food-card-header">
+                              <span className="muted-text diary-tabular saved-food-card-title">
                                 Resolved: {logPreview.scaled.loggedAmount} {food.referenceUnit} · P{" "}
                                 {logPreview.scaled.proteinG}g · C {logPreview.scaled.carbsG}g · F{" "}
                                 {logPreview.scaled.fatG}g
@@ -914,7 +979,7 @@ export function SavedFoodsView({ repository, onUnauthorized, onOpenDiary }: Save
                             ) : null}
                           </div>
                         ) : logPreview ? (
-                          <span className="field-error" role="alert">
+                          <span id={logQtyErrorId} className="field-error" role="alert">
                             {logPreview.error}
                           </span>
                         ) : null}
@@ -954,10 +1019,7 @@ export function SavedFoodsView({ repository, onUnauthorized, onOpenDiary }: Save
                             type="button"
                             className="m3-btn-outlined"
                             disabled={logState.submitting}
-                            onClick={() => {
-                              pendingLogRequestIdRef.current = null;
-                              setLogState(null);
-                            }}
+                            onClick={() => setLogState(null)}
                           >
                             Cancel
                           </button>
@@ -1035,6 +1097,8 @@ export function SavedFoodsView({ repository, onUnauthorized, onOpenDiary }: Save
                           className="m3-btn-outlined m3-btn-danger-outlined"
                           aria-label={`Delete ${food.name}`}
                           onClick={() => {
+                            setEditState(null);
+                            setLogState(null);
                             setConfirmDeleteId(food.id);
                             setDeleteError(null);
                           }}

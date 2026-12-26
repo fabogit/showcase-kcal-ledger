@@ -288,6 +288,7 @@ describe("Worker Saved Foods HTTP boundary seam", () => {
     const caffeFood = await createFood("Caffè Latte", "2026-06-15T08:02:00.000Z", "ml");
     const underscoreFood = await createFood("Mix_A", "2026-06-15T08:03:00.000Z");
     await createFood("MixXA", "2026-06-15T08:04:00.000Z");
+    const backslashFood = await createFood("Half\\Whole", "2026-06-15T08:05:00.000Z");
 
     const logFood = async (food: SavedFood, loggedAt: string, reqId: string) => {
       const res = await app.fetch(
@@ -331,13 +332,14 @@ describe("Worker Saved Foods HTTP boundary seam", () => {
         "100% Oats",
         "Caffè Latte",
         "1000 Oats",
-        "MixXA", // never used, more recent updated_at
+        "Half\\Whole", // never used, most recent updated_at
+        "MixXA", // never used, middle updated_at
         "Mix_A", // never used, older updated_at
       ]);
       expect(body.items[0]?.usageCount).toBe(2);
       expect(body.items[0]?.lastUsedAt).toBe("2026-06-15T09:05:00.000Z");
-      expect(body.items[3]?.usageCount).toBe(0);
-      expect(body.items[3]?.lastUsedAt).toBeNull();
+      expect(body.items[4]?.usageCount).toBe(0);
+      expect(body.items[4]?.lastUsedAt).toBeNull();
     }
 
     // Wildcard escaping: '%' and '_' match literally.
@@ -354,6 +356,13 @@ describe("Worker Saved Foods HTTP boundary seam", () => {
     );
     const underBody = (await underRes.json()) as { items: SavedFoodListItem[] };
     expect(underBody.items.map((i) => i.id)).toEqual([underscoreFood.id]);
+
+    const slashRes = await app.fetch(
+      authedRequest(`/api/saved-foods?q=${encodeURIComponent("half\\")}`, cookieVal),
+      createEnv(),
+    );
+    const slashBody = (await slashRes.json()) as { items: SavedFoodListItem[] };
+    expect(slashBody.items.map((i) => i.id)).toEqual([backslashFood.id]);
 
     // Diacritic-insensitive search matches accented display name.
     const accentRes = await app.fetch(

@@ -98,26 +98,36 @@ const optionalRawInputSchema = z
 
 const loggedAmountSchema = createPositiveAmountSchema("Logged amount");
 
-export const MealEntrySchema = z.strictObject({
-  id: MealIdSchema,
-  clientRequestId: z.string().min(1).max(CLIENT_REQUEST_ID_MAX),
-  entryDate: IsoDateSchema,
-  loggedAt: z.iso.datetime(),
-  mealSlot: MealSlotSchema.nullable(),
-  name: z.string().min(1).max(MEAL_NAME_MAX),
-  kcal: mealKcalSchema,
-  proteinG: macroGramsSchema("Protein"),
-  carbsG: macroGramsSchema("Carbs"),
-  fatG: macroGramsSchema("Fat"),
-  source: MealSourceSchema,
-  assumption: z.string().max(MEAL_ASSUMPTION_MAX).nullable(),
-  rawInput: z.string().max(MEAL_RAW_INPUT_MAX).nullable(),
-  createdAt: z.iso.datetime(),
-  updatedAt: z.iso.datetime(),
-  savedFoodId: SavedFoodIdSchema.nullable(),
-  loggedAmount: loggedAmountSchema.nullable(),
-  loggedUnit: ReferenceUnitSchema.nullable(),
-});
+export const MealEntrySchema = z
+  .strictObject({
+    id: MealIdSchema,
+    clientRequestId: z.string().min(1).max(CLIENT_REQUEST_ID_MAX),
+    entryDate: IsoDateSchema,
+    loggedAt: z.iso.datetime(),
+    mealSlot: MealSlotSchema.nullable(),
+    name: z.string().min(1).max(MEAL_NAME_MAX),
+    kcal: mealKcalSchema,
+    proteinG: macroGramsSchema("Protein"),
+    carbsG: macroGramsSchema("Carbs"),
+    fatG: macroGramsSchema("Fat"),
+    source: MealSourceSchema,
+    assumption: z.string().max(MEAL_ASSUMPTION_MAX).nullable(),
+    rawInput: z.string().max(MEAL_RAW_INPUT_MAX).nullable(),
+    createdAt: z.iso.datetime(),
+    updatedAt: z.iso.datetime(),
+    savedFoodId: SavedFoodIdSchema.nullable(),
+    loggedAmount: loggedAmountSchema.nullable(),
+    loggedUnit: ReferenceUnitSchema.nullable(),
+  })
+  .superRefine((data, ctx) => {
+    if ((data.loggedAmount === null) !== (data.loggedUnit === null)) {
+      ctx.addIssue({
+        code: "custom",
+        path: [data.loggedAmount === null ? "loggedAmount" : "loggedUnit"],
+        message: "Logged amount and logged unit must both be set or both be null.",
+      });
+    }
+  });
 export type MealEntry = z.infer<typeof MealEntrySchema>;
 
 export const CreateMealRequestSchema = z
