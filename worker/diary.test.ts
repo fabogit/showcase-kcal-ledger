@@ -690,10 +690,13 @@ describe("Worker diary and manual meals HTTP boundary seam", () => {
         source: "user",
         assumption: "170 g cup",
         rawInput: null,
+        savedFoodId: null,
+        loggedAmount: null,
+        loggedUnit: null,
       },
       "2026-06-15T08:00:00.000Z",
     );
-    if ("conflictDeleted" in created) {
+    if (!("meal" in created)) {
       throw new Error("Expected created meal entry");
     }
 
@@ -789,5 +792,174 @@ describe("Worker diary and manual meals HTTP boundary seam", () => {
     const emptyBody = (await emptyRes.json()) as { meals: MealEntry[]; hydration: unknown[] };
     expect(emptyBody.meals).toEqual([]);
     expect(emptyBody.hydration).toEqual([]);
+  });
+
+  it("validates savedFoodId FK errors (400), 4B-i portion pair edits, and post-delete idempotent retry (200)", async () => {
+    const cookieVal = await loginAndGetCookie();
+
+    // Nonexistent savedFoodId returns 400 fieldErrors.savedFoodId via DrizzleQueryError.cause unwrapping.
+    const missingFkRes = await app.fetch(
+      authedRequest("/api/meals", cookieVal, {
+        method: "POST",
+        body: JSON.stringify({
+          clientRequestId: "fk-missing-1",
+          entryDate: "2026-06-15",
+          name: "Ghost Food",
+          kcal: 100,
+          proteinG: 5,
+          carbsG: 10,
+          fatG: 4,
+          source: "saved_food",
+          savedFoodId: "missing-sf-id",
+          loggedAmount: 100,
+          loggedUnit: "g",
+        }),
+      }),
+      createEnv(),
+    );
+    expect(missingFkRes.status).toBe(400);
+    const missingFkBody = (await missingFkRes.json()) as {
+      fieldErrors?: { savedFoodId?: string };
+    };
+    expect(missingFkBody.fieldErrors?.savedFoodId).toBeTruthy();
+
+    // Amendment #8: source !== "saved_food" with savedFoodId rejected with 400.
+    const badSourceRes = await app.fetch(
+      authedRequest("/api/meals", cookieVal, {
+        method: "POST",
+        body: JSON.stringify({
+          clientRequestId: "bad-src-1",
+          entryDate: "2026-06-15",
+          name: "Manual Meal",
+          kcal: 100,
+          proteinG: 5,
+          carbsG: 10,
+          fatG: 4,
+          source: "user",
+          savedFoodId: "sf-any",
+        }),
+      }),
+      createEnv(),
+    );
+    expect(badSourceRes.status).toBe(400);
+
+    // Create a real Saved Food, log a linked meal, update/clear portion pair, delete food, and retry POST.
+    const sfRes = await app.fetch(
+      authedRequest("/api/saved-foods", cookieVal, {
+        method: "POST",
+        body: JSON.stringify({
+          name: "Rolled Oats",
+          referenceAmount: 100,
+          referenceUnit: "g",
+          kcal: 389,
+          proteinG: 16.9,
+          carbsG: 66.3,
+          fatG: 6.9,
+        }),
+      }),
+      createEnv(),
+    );
+    expect(sfRes.status).toBe(201);
+    const sf = (await sfRes.json()) as { id: string };
+
+    const mealPayload = {
+      clientRequestId: "oats-retry-1",
+      entryDate: "2026-06-15",
+      name: "Rolled Oats",
+      kcal: 778,
+      proteinG: 33.8,
+      carbsG: 132.6,
+      fatG: 13.8,
+      source: "saved_food" as const,
+      savedFoodId: sf.id,
+      loggedAmount: 200,
+      loggedUnit: "g" as const,
+    };
+
+    const createLinkedRes = await app.fetch(
+      authedRequest("/api/meals", cookieVal, {
+        method: "POST",
+        body: JSON.stringify(mealPayload),
+      }),
+      createEnv(),
+    );
+    expect(createLinkedRes.status).toBe(201);
+    const linkedMeal = (await createLinkedRes.json()) as MealEntry;
+
+    // 4B-i: Update portion pair together.
+    const updatePairRes = await app.fetch(
+      authedRequest(`/api/meals/${linkedMeal.id}`, cookieVal, {
+        method: "PATCH",
+        body: JSON.stringify({ loggedAmount: 150, loggedUnit: "g" }),
+      }),
+      createEnv(),
+    );
+    expect(updatePairRes.status).toBe(200);
+    expect((await updatePairRes.json()) as MealEntry).toMatchObject({
+      loggedAmount: 150,
+      loggedUnit: "g",
+      savedFoodId: sf.id,
+    });
+
+    // Reject immutable savedFoodId and half-pair updates.
+    expect(
+      (
+        await app.fetch(
+          authedRequest(`/api/meals/${linkedMeal.id}`, cookieVal, {
+            method: "PATCH",
+            body: JSON.stringify({ savedFoodId: null }),
+          }),
+          createEnv(),
+        )
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await app.fetch(
+          authedRequest(`/api/meals/${linkedMeal.id}`, cookieVal, {
+            method: "PATCH",
+            body: JSON.stringify({ loggedAmount: 120 }),
+          }),
+          createEnv(),
+        )
+      ).status,
+    ).toBe(400);
+
+    // Clear portion pair together.
+    const clearPairRes = await app.fetch(
+      authedRequest(`/api/meals/${linkedMeal.id}`, cookieVal, {
+        method: "PATCH",
+        body: JSON.stringify({ loggedAmount: null, loggedUnit: null }),
+      }),
+      createEnv(),
+    );
+    expect(clearPairRes.status).toBe(200);
+    expect((await clearPairRes.json()) as MealEntry).toMatchObject({
+      loggedAmount: null,
+      loggedUnit: null,
+    });
+
+    // Delete referenced Saved Food -> ON DELETE SET NULL on meal_entries.
+    const delSfRes = await app.fetch(
+      authedRequest(`/api/saved-foods/${sf.id}`, cookieVal, { method: "DELETE" }),
+      createEnv(),
+    );
+    expect(delSfRes.status).toBe(200);
+
+    // Amendment #8: idempotent POST retry with the same clientRequestId returns 200 OK with savedFoodId=null.
+    const retryRes = await app.fetch(
+      authedRequest("/api/meals", cookieVal, {
+        method: "POST",
+        body: JSON.stringify(mealPayload),
+      }),
+      createEnv(),
+    );
+    expect(retryRes.status).toBe(200);
+    expect((await retryRes.json()) as MealEntry).toMatchObject({
+      id: linkedMeal.id,
+      clientRequestId: "oats-retry-1",
+      savedFoodId: null,
+      kcal: 778,
+    });
   });
 });

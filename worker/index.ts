@@ -19,6 +19,13 @@ import {
   UpdateHydrationRequestSchema,
   extractHydrationFieldErrors,
 } from "../shared/hydration.ts";
+import {
+  CreateSavedFoodRequestSchema,
+  SAVED_FOOD_SEARCH_MAX,
+  SavedFoodIdSchema,
+  UpdateSavedFoodRequestSchema,
+  extractSavedFoodFieldErrors,
+} from "../shared/savedFoods.ts";
 import { UpdateSettingsRequestSchema, extractSettingsFieldErrors } from "../shared/settings.ts";
 import { hmacClientIp, verifyPassphrase } from "./auth/crypto.ts";
 import { isLocalHttpRequest } from "./auth/encoding.ts";
@@ -29,6 +36,14 @@ import { getConfiguredAuthSecrets, type AppBindings } from "./env.ts";
 import { createHydrationEntry, deleteHydrationEntry, updateHydrationEntry } from "./hydration.ts";
 import { csrfGuard } from "./middleware/csrf.ts";
 import { requireOwner } from "./middleware/requireOwner.ts";
+import {
+  DEFAULT_SERVING_AMOUNT_REQUIRED_ERROR,
+  SAVED_FOOD_DUPLICATE_NAME_ERROR,
+  createSavedFood,
+  deleteSavedFood,
+  listSavedFoods,
+  updateSavedFood,
+} from "./savedFoods.ts";
 import { getOwnerSettings, upsertOwnerSettings } from "./settings.ts";
 
 function extractClientIp(request: Request): string | null {
@@ -229,6 +244,10 @@ export function createApp(): Hono<{ Bindings: AppBindings }> {
     }
 
     const result = await createMealEntry(c.env.DB, parsed.data);
+    if ("invalidSavedFoodId" in result) {
+      const message = "Selected Saved Food no longer exists.";
+      return c.json({ error: message, fieldErrors: { savedFoodId: message } }, 400);
+    }
     if ("conflictDeleted" in result) {
       return c.json({ error: "Meal entry was deleted concurrently during retry." }, 409);
     }
@@ -332,6 +351,109 @@ export function createApp(): Hono<{ Bindings: AppBindings }> {
     const deleted = await deleteHydrationEntry(c.env.DB, parsedId.data);
     if (!deleted) {
       return c.json({ error: "Hydration entry not found" }, 404);
+    }
+
+    return c.json({ ok: true, id: parsedId.data });
+  });
+
+  app.get("/api/saved-foods", requireOwner, async (c) => {
+    const url = new URL(c.req.url);
+    let rawQuery: string | undefined;
+    if (url.searchParams.has("q")) {
+      rawQuery = url.searchParams.get("q") ?? "";
+      // Amendment #9: enforce search length cap BEFORE normalization.
+      if (rawQuery.length > SAVED_FOOD_SEARCH_MAX) {
+        return c.json(
+          { error: `Search query must be at most ${SAVED_FOOD_SEARCH_MAX} characters.` },
+          400,
+        );
+      }
+    }
+
+    const items = await listSavedFoods(c.env.DB, rawQuery);
+    return c.json({ items });
+  });
+
+  app.post("/api/saved-foods", requireOwner, jsonBodyLimit, async (c) => {
+    let body: unknown;
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json({ error: "Invalid JSON payload" }, 400);
+    }
+
+    const parsed = CreateSavedFoodRequestSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json(extractSavedFoodFieldErrors(parsed.error), 400);
+    }
+
+    const result = await createSavedFood(c.env.DB, parsed.data);
+    if ("conflict" in result) {
+      return c.json(
+        {
+          error: SAVED_FOOD_DUPLICATE_NAME_ERROR,
+          fieldErrors: { name: SAVED_FOOD_DUPLICATE_NAME_ERROR },
+        },
+        409,
+      );
+    }
+
+    return c.json(result.food, 201);
+  });
+
+  app.patch("/api/saved-foods/:id", requireOwner, jsonBodyLimit, async (c) => {
+    const parsedId = SavedFoodIdSchema.safeParse(c.req.param("id"));
+    if (!parsedId.success) {
+      return c.json({ error: parsedId.error.issues[0]?.message ?? "Invalid Saved Food ID." }, 400);
+    }
+
+    let body: unknown;
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json({ error: "Invalid JSON payload" }, 400);
+    }
+
+    const parsed = UpdateSavedFoodRequestSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json(extractSavedFoodFieldErrors(parsed.error), 400);
+    }
+
+    const result = await updateSavedFood(c.env.DB, parsedId.data, parsed.data);
+    if ("notFound" in result) {
+      return c.json({ error: "Saved Food not found" }, 404);
+    }
+    if ("conflict" in result) {
+      return c.json(
+        {
+          error: SAVED_FOOD_DUPLICATE_NAME_ERROR,
+          fieldErrors: { name: SAVED_FOOD_DUPLICATE_NAME_ERROR },
+        },
+        409,
+      );
+    }
+    if ("invalidDefaultServing" in result) {
+      return c.json(
+        {
+          error: DEFAULT_SERVING_AMOUNT_REQUIRED_ERROR,
+          fieldErrors: { defaultServingAmount: DEFAULT_SERVING_AMOUNT_REQUIRED_ERROR },
+        },
+        400,
+      );
+    }
+
+    return c.json(result.food);
+  });
+
+  app.delete("/api/saved-foods/:id", requireOwner, jsonBodyLimit, async (c) => {
+    const parsedId = SavedFoodIdSchema.safeParse(c.req.param("id"));
+    if (!parsedId.success) {
+      return c.json({ error: parsedId.error.issues[0]?.message ?? "Invalid Saved Food ID." }, 400);
+    }
+
+    const deleted = await deleteSavedFood(c.env.DB, parsedId.data);
+    if (!deleted) {
+      return c.json({ error: "Saved Food not found" }, 404);
     }
 
     return c.json({ ok: true, id: parsedId.data });

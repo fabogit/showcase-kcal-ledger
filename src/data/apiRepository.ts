@@ -16,6 +16,15 @@ import {
   type UpdateHydrationRequest,
 } from "../../shared/hydration.ts";
 import {
+  DeleteSavedFoodResponseSchema,
+  SavedFoodListResponseSchema,
+  SavedFoodSchema,
+  type CreateSavedFoodRequest,
+  type SavedFood,
+  type SavedFoodListItem,
+  type UpdateSavedFoodRequest,
+} from "../../shared/savedFoods.ts";
+import {
   UserSettingsSchema,
   type UpdateSettingsRequest,
   type UserSettings,
@@ -160,5 +169,58 @@ export class ApiRepository implements DataRepository {
       throw await parseErrorResponse(response);
     }
     await parseValidatedJson(response, DeleteHydrationResponseSchema, "delete hydration");
+  }
+
+  async getSavedFoods(query?: string): Promise<SavedFoodListItem[]> {
+    const trimmed = query?.trim();
+    const qs = trimmed ? `?q=${encodeURIComponent(trimmed)}` : "";
+    const response = await fetch(`/api/saved-foods${qs}`, {
+      method: "GET",
+      credentials: "same-origin",
+    });
+    if (!response.ok) {
+      throw await parseErrorResponse(response);
+    }
+    const parsed = await parseValidatedJson(response, SavedFoodListResponseSchema, "saved foods");
+    return parsed.items;
+  }
+
+  async createSavedFood(input: CreateSavedFoodRequest): Promise<SavedFood> {
+    const response = await fetch("/api/saved-foods", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    });
+    if (!response.ok) {
+      throw await parseErrorResponse(response);
+    }
+    return parseValidatedJson(response, SavedFoodSchema, "saved food");
+  }
+
+  async updateSavedFood(id: string, input: UpdateSavedFoodRequest): Promise<SavedFood> {
+    const response = await fetch(`/api/saved-foods/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    });
+    if (!response.ok) {
+      throw await parseErrorResponse(response);
+    }
+    return parseValidatedJson(response, SavedFoodSchema, "saved food");
+  }
+
+  async deleteSavedFood(id: string): Promise<void> {
+    // Keep csrfGuard unchanged: send Content-Type: application/json with no request body.
+    const response = await fetch(`/api/saved-foods/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+    });
+    if (!response.ok) {
+      throw await parseErrorResponse(response);
+    }
+    await parseValidatedJson(response, DeleteSavedFoodResponseSchema, "delete saved food");
   }
 }

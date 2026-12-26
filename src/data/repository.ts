@@ -9,6 +9,12 @@ import type {
   HydrationEntry,
   UpdateHydrationRequest,
 } from "../../shared/hydration.ts";
+import type {
+  CreateSavedFoodRequest,
+  SavedFood,
+  SavedFoodListItem,
+  UpdateSavedFoodRequest,
+} from "../../shared/savedFoods.ts";
 import type { UpdateSettingsRequest, UserSettings } from "../../shared/settings.ts";
 
 export type RepositoryMode = "owner" | "demo";
@@ -28,4 +34,8 @@ export interface DataRepository {
   createHydration(input: CreateHydrationRequest): Promise<HydrationEntry>;
   updateHydration(id: string, input: UpdateHydrationRequest): Promise<HydrationEntry>;
   deleteHydration(id: string): Promise<void>;
+  getSavedFoods(query?: string): Promise<SavedFoodListItem[]>;
+  createSavedFood(input: CreateSavedFoodRequest): Promise<SavedFood>;
+  updateSavedFood(id: string, input: UpdateSavedFoodRequest): Promise<SavedFood>;
+  deleteSavedFood(id: string): Promise<void>;
 }

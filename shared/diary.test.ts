@@ -3,6 +3,7 @@ import {
   CreateMealRequestSchema,
   DailySnapshotSchema,
   IsoDateSchema,
+  MealEntrySchema,
   MealIdSchema,
   UpdateMealRequestSchema,
   compareMealEntries,
@@ -51,6 +52,9 @@ describe("shared diary Zod v4 schemas", () => {
       source: "user",
       assumption: null,
       rawInput: null,
+      savedFoodId: null,
+      loggedAmount: null,
+      loggedUnit: null,
     });
 
     expect(
@@ -81,6 +85,13 @@ describe("shared diary Zod v4 schemas", () => {
       { ...validCreatePayload, source: "ai" },
       { ...validCreatePayload, loggedAt: "not-a-datetime" },
       { ...validCreatePayload, unknownField: true },
+      { ...validCreatePayload, loggedAmount: 100 },
+      { ...validCreatePayload, loggedUnit: "g" },
+      { ...validCreatePayload, loggedAmount: 100, loggedUnit: null },
+      { ...validCreatePayload, loggedAmount: 0, loggedUnit: "g" },
+      // Amendment #8: savedFoodId requires source === "saved_food" on create.
+      { ...validCreatePayload, savedFoodId: "sf-1", source: "user" },
+      { ...validCreatePayload, savedFoodId: "sf-1", source: "estimated" },
     ];
 
     for (const candidate of invalidCases) {
@@ -109,6 +120,13 @@ describe("shared diary Zod v4 schemas", () => {
       { updatedAt: "2026-06-15T00:00:00.000Z" },
       { entryDate: "2026-02-31" },
       { name: "   " },
+      // 4B-i immutable savedFoodId and mixed loggedAmount/loggedUnit pairs.
+      { savedFoodId: "sf-1" },
+      { loggedAmount: 100 },
+      { loggedUnit: "g" },
+      { loggedAmount: 100, loggedUnit: null },
+      { loggedAmount: null, loggedUnit: "g" },
+      { loggedAmount: 0, loggedUnit: "g" },
     ];
 
     for (const candidate of invalidUpdates) {
@@ -117,6 +135,66 @@ describe("shared diary Zod v4 schemas", () => {
         `expected invalid patch: ${JSON.stringify(candidate)}`,
       ).toBe(false);
     }
+
+    // Valid 4B-i UpdateMealRequestSchema pair states.
+    expect(UpdateMealRequestSchema.parse({ loggedAmount: 150, loggedUnit: "g" })).toEqual({
+      loggedAmount: 150,
+      loggedUnit: "g",
+    });
+    expect(UpdateMealRequestSchema.parse({ loggedAmount: null, loggedUnit: null })).toEqual({
+      loggedAmount: null,
+      loggedUnit: null,
+    });
+    expect(
+      MealEntrySchema.safeParse({
+        id: "m-deleted-sf",
+        clientRequestId: "11111111-1111-4111-8111-111111111111",
+        entryDate: "2026-06-15",
+        loggedAt: "2026-06-15T08:00:00.000Z",
+        mealSlot: "breakfast",
+        name: "Deleted Food Snapshot",
+        kcal: 157,
+        proteinG: 13.9,
+        carbsG: 0.8,
+        fatG: 10.5,
+        source: "saved_food",
+        assumption: null,
+        rawInput: null,
+        createdAt: "2026-06-15T08:00:00.000Z",
+        updatedAt: "2026-06-15T08:00:00.000Z",
+        savedFoodId: null,
+        loggedAmount: 110,
+        loggedUnit: "g",
+      }).success,
+    ).toBe(true);
+
+    // Persisted MealEntrySchema enforces (loggedAmount === null) === (loggedUnit === null).
+    const basePersistedMeal = {
+      id: "m-half-null",
+      clientRequestId: "11111111-1111-4111-8111-111111111111",
+      entryDate: "2026-06-15",
+      loggedAt: "2026-06-15T08:00:00.000Z",
+      mealSlot: "breakfast" as const,
+      name: "Bad Snapshot",
+      kcal: 157,
+      proteinG: 13.9,
+      carbsG: 0.8,
+      fatG: 10.5,
+      source: "saved_food" as const,
+      assumption: null,
+      rawInput: null,
+      createdAt: "2026-06-15T08:00:00.000Z",
+      updatedAt: "2026-06-15T08:00:00.000Z",
+      savedFoodId: null,
+    };
+    expect(
+      MealEntrySchema.safeParse({ ...basePersistedMeal, loggedAmount: 110, loggedUnit: null })
+        .success,
+    ).toBe(false);
+    expect(
+      MealEntrySchema.safeParse({ ...basePersistedMeal, loggedAmount: null, loggedUnit: "g" })
+        .success,
+    ).toBe(false);
   });
 
   it("validates DailySnapshotSchema with populated HydrationEntry items and rejects malformed hydration entries", () => {

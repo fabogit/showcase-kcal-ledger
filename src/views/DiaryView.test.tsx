@@ -56,6 +56,9 @@ function makeMeal(overrides: Partial<MealEntry> = {}): MealEntry {
     rawInput: null,
     createdAt: "2026-06-15T08:00:00.000Z",
     updatedAt: "2026-06-15T08:00:00.000Z",
+    savedFoodId: null,
+    loggedAmount: null,
+    loggedUnit: null,
     ...overrides,
   };
 }
@@ -104,6 +107,24 @@ function createStubRepository(overrides: Partial<DataRepository> = {}): DataRepo
       makeHydration({ id, ...input }),
     ),
     deleteHydration: vi.fn<DataRepository["deleteHydration"]>(async () => undefined),
+    getSavedFoods: vi.fn<DataRepository["getSavedFoods"]>(async () => []),
+    createSavedFood: vi.fn<DataRepository["createSavedFood"]>(async (input) => ({
+      id: "sf-from-meal-1",
+      name: input.name,
+      normalizedName: input.name.toLowerCase(),
+      referenceAmount: input.referenceAmount,
+      referenceUnit: input.referenceUnit,
+      defaultServingAmount: input.defaultServingAmount ?? null,
+      defaultServingLabel: input.defaultServingLabel ?? null,
+      kcal: input.kcal,
+      proteinG: input.proteinG,
+      carbsG: input.carbsG,
+      fatG: input.fatG,
+      createdAt: "2026-06-15T08:00:00.000Z",
+      updatedAt: "2026-06-15T08:00:00.000Z",
+    })),
+    updateSavedFood: vi.fn<DataRepository["updateSavedFood"]>(),
+    deleteSavedFood: vi.fn<DataRepository["deleteSavedFood"]>(),
     ...overrides,
   };
 }
@@ -1002,5 +1023,105 @@ describe("DiaryView UI seam", () => {
     );
     await user.click(screen.getByRole("button", { name: "Confirm delete" }));
     await waitFor(() => expect(onUnauthorized).toHaveBeenCalledTimes(3));
+  });
+
+  it("displays portion chip, supports one-shot initialDate consumption, and promotes Meal Entries via Save as Saved Food (201/409/401)", async () => {
+    const user = userEvent.setup();
+    const onConsumeInitialDate = vi.fn<() => void>();
+    const onUnauthorized = vi.fn<() => void>();
+
+    const linkedMeal = makeMeal({
+      id: "m-linked",
+      name: "Large Egg",
+      kcal: 157,
+      proteinG: 13.9,
+      carbsG: 0.8,
+      fatG: 10.5,
+      source: "saved_food",
+      savedFoodId: "sf-egg",
+      loggedAmount: 110,
+      loggedUnit: "g",
+    });
+    const manualMeal = makeMeal({
+      id: "m-manual",
+      name: "Homemade Pasta",
+      kcal: 520,
+      proteinG: 20,
+      carbsG: 80,
+      fatG: 12,
+      source: "user",
+      loggedAmount: null,
+      loggedUnit: null,
+    });
+
+    const createSavedFood = vi
+      .fn<DataRepository["createSavedFood"]>()
+      .mockRejectedValueOnce(
+        new ApiError("A Saved Food with this name already exists.", 409, undefined, {
+          name: "A Saved Food with this name already exists.",
+        }),
+      )
+      .mockResolvedValueOnce({
+        id: "sf-pasta",
+        name: "Homemade Pasta v2",
+        normalizedName: "homemade pasta v2",
+        referenceAmount: 1,
+        referenceUnit: "serving",
+        defaultServingAmount: null,
+        defaultServingLabel: null,
+        kcal: 520,
+        proteinG: 20,
+        carbsG: 80,
+        fatG: 12,
+        createdAt: "2026-06-14T12:00:00.000Z",
+        updatedAt: "2026-06-14T12:00:00.000Z",
+      })
+      .mockRejectedValueOnce(new ApiError("Unauthorized", 401));
+
+    const repo = createStubRepository({
+      getDailySnapshot: vi.fn<DataRepository["getDailySnapshot"]>(async (date) =>
+        makeSnapshot(date ?? "2026-06-14", [linkedMeal, manualMeal]),
+      ),
+      createSavedFood,
+    });
+
+    render(
+      <DiaryView
+        repository={repo}
+        initialDate="2026-06-14"
+        onConsumeInitialDate={onConsumeInitialDate}
+        onUnauthorized={onUnauthorized}
+      />,
+    );
+
+    expect(await screen.findByText("110 g")).toBeInTheDocument();
+    expect(screen.getByText("Saved Food")).toBeInTheDocument();
+    expect(onConsumeInitialDate).toHaveBeenCalledTimes(1);
+
+    // Promote manual meal (defaults to 1 serving).
+    await user.click(screen.getByRole("button", { name: "Save Homemade Pasta as Saved Food" }));
+    expect(screen.getByLabelText("Reference amount")).toHaveValue("1");
+    expect(screen.getByLabelText("Reference unit")).toHaveValue("serving");
+
+    await user.click(screen.getByRole("button", { name: "Save to library" }));
+    expect(
+      (await screen.findAllByText(/A Saved Food with this name already exists/i)).length,
+    ).toBeGreaterThanOrEqual(1);
+
+    await user.clear(screen.getByLabelText("Food name"));
+    await user.type(screen.getByLabelText("Food name"), "Homemade Pasta v2");
+    await user.click(screen.getByRole("button", { name: "Save to library" }));
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      /Saved "Homemade Pasta v2" to Saved Foods/i,
+    );
+    // Historical Meal Entry remains untouched.
+    expect(screen.getByText("Homemade Pasta")).toBeInTheDocument();
+
+    // Promote linked meal (pre-fills 110 g) and trigger 401 forwarding.
+    await user.click(screen.getByRole("button", { name: "Save Large Egg as Saved Food" }));
+    expect(screen.getByLabelText("Reference amount")).toHaveValue("110");
+    expect(screen.getByLabelText("Reference unit")).toHaveValue("g");
+    await user.click(screen.getByRole("button", { name: "Save to library" }));
+    await waitFor(() => expect(onUnauthorized).toHaveBeenCalledTimes(1));
   });
 });

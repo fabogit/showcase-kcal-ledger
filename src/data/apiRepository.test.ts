@@ -230,6 +230,9 @@ describe("ApiError and ApiRepository seam", () => {
       rawInput: null,
       createdAt: "2026-06-15T12:15:00.000Z",
       updatedAt: "2026-06-15T12:15:00.000Z",
+      savedFoodId: null,
+      loggedAmount: null,
+      loggedUnit: null,
     };
 
     const updated = {
@@ -431,6 +434,133 @@ describe("ApiError and ApiRepository seam", () => {
     expect(deleteInit?.body).toBeUndefined();
 
     await expect(repository.deleteHydration("missing")).rejects.toMatchObject({
+      name: "ApiError",
+      status: 404,
+    });
+  });
+
+  it("handles Saved Foods list (with and without ?q=), create (201/409), update (PATCH), and bodiless DELETE", async () => {
+    const foodInput = {
+      name: "Caffè Latte",
+      referenceAmount: 100,
+      referenceUnit: "ml" as const,
+      defaultServingAmount: 250,
+      defaultServingLabel: "cup",
+      kcal: 45,
+      proteinG: 2.5,
+      carbsG: 4,
+      fatG: 2,
+    };
+    const savedFood = {
+      ...foodInput,
+      id: "sf/with-slash",
+      normalizedName: "caffe latte",
+      createdAt: "2026-06-15T08:00:00.000Z",
+      updatedAt: "2026-06-15T08:00:00.000Z",
+    };
+    const listItem = {
+      ...savedFood,
+      usageCount: 3,
+      lastUsedAt: "2026-06-15T09:00:00.000Z",
+    };
+    const updatedFood = {
+      ...savedFood,
+      kcal: 50,
+      updatedAt: "2026-06-15T10:00:00.000Z",
+    };
+
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(jsonResponse({ items: [listItem] }, 200))
+      .mockResolvedValueOnce(jsonResponse({ items: [listItem] }, 200))
+      .mockResolvedValueOnce(jsonResponse({ items: [{ bad: true }] }, 200))
+      .mockResolvedValueOnce(jsonResponse({ error: "Unauthorized" }, 401))
+      .mockResolvedValueOnce(jsonResponse(savedFood, 201))
+      .mockResolvedValueOnce(
+        jsonResponse(
+          {
+            error: "A Saved Food with this name already exists.",
+            fieldErrors: { name: "A Saved Food with this name already exists." },
+          },
+          409,
+        ),
+      )
+      .mockResolvedValueOnce(jsonResponse(updatedFood, 200))
+      .mockResolvedValueOnce(jsonResponse({ error: "Saved Food not found" }, 404))
+      .mockResolvedValueOnce(jsonResponse({ ok: true, id: savedFood.id }, 200))
+      .mockResolvedValueOnce(jsonResponse({ error: "Saved Food not found" }, 404));
+
+    const repository = new ApiRepository();
+
+    await expect(repository.getSavedFoods()).resolves.toEqual([listItem]);
+    expect(fetchSpy).toHaveBeenNthCalledWith(1, "/api/saved-foods", {
+      method: "GET",
+      credentials: "same-origin",
+    });
+
+    await expect(repository.getSavedFoods("  100% caffe  ")).resolves.toEqual([listItem]);
+    expect(fetchSpy).toHaveBeenNthCalledWith(
+      2,
+      `/api/saved-foods?q=${encodeURIComponent("100% caffe")}`,
+      {
+        method: "GET",
+        credentials: "same-origin",
+      },
+    );
+
+    await expect(repository.getSavedFoods()).rejects.toBeInstanceOf(ApiError);
+    await expect(repository.getSavedFoods()).rejects.toMatchObject({
+      name: "ApiError",
+      status: 401,
+    });
+
+    await expect(repository.createSavedFood(foodInput)).resolves.toEqual(savedFood);
+    expect(fetchSpy).toHaveBeenNthCalledWith(5, "/api/saved-foods", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(foodInput),
+    });
+
+    await expect(repository.createSavedFood(foodInput)).rejects.toMatchObject({
+      name: "ApiError",
+      status: 409,
+      fieldErrors: { name: "A Saved Food with this name already exists." },
+    });
+
+    await expect(repository.updateSavedFood(savedFood.id, { kcal: 50 })).resolves.toEqual(
+      updatedFood,
+    );
+    expect(fetchSpy).toHaveBeenNthCalledWith(
+      7,
+      `/api/saved-foods/${encodeURIComponent(savedFood.id)}`,
+      {
+        method: "PATCH",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ kcal: 50 }),
+      },
+    );
+
+    await expect(repository.updateSavedFood("missing", { kcal: 50 })).rejects.toMatchObject({
+      name: "ApiError",
+      status: 404,
+    });
+
+    await expect(repository.deleteSavedFood(savedFood.id)).resolves.toBeUndefined();
+    const deleteInit = fetchSpy.mock.calls[8]?.[1];
+    expect(fetchSpy).toHaveBeenNthCalledWith(
+      9,
+      `/api/saved-foods/${encodeURIComponent(savedFood.id)}`,
+      {
+        method: "DELETE",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+      },
+    );
+    expect(deleteInit?.body).toBeUndefined();
+
+    await expect(repository.deleteSavedFood("missing")).rejects.toMatchObject({
       name: "ApiError",
       status: 404,
     });

@@ -7,7 +7,10 @@ import {
   getDefaultMealSlotForTime,
   getLocalDateString,
   isValidIsoDate,
+  resolveServingMultiplierAmount,
+  roundAmount,
   roundMacroG,
+  scaleSavedFoodNutrition,
   shiftIsoDate,
 } from "./nutrition.ts";
 
@@ -223,5 +226,105 @@ describe("shared deterministic nutrition helpers", () => {
     for (const [iso, tz, expected] of cases) {
       expect(getDefaultMealSlotForTime(new Date(iso), tz), `${iso} in ${tz}`).toBe(expected);
     }
+  });
+
+  it("scales Saved Food nutrition deterministically, handles serving multipliers, float drift, and zero-value foods", () => {
+    expect(
+      scaleSavedFoodNutrition(
+        { referenceAmount: 100, kcal: 389, proteinG: 16.9, carbsG: 66.3, fatG: 6.9 },
+        200,
+      ),
+    ).toEqual({
+      kcal: 778,
+      proteinG: 33.8,
+      carbsG: 132.6,
+      fatG: 13.8,
+      scaleFactor: 2,
+      loggedAmount: 200,
+    });
+
+    // Non-100 base scaling: 90 g from 60 g reference bar.
+    expect(
+      scaleSavedFoodNutrition(
+        { referenceAmount: 60, kcal: 210, proteinG: 20, carbsG: 22, fatG: 6 },
+        90,
+      ),
+    ).toEqual({
+      kcal: 315,
+      proteinG: 30,
+      carbsG: 33,
+      fatG: 9,
+      scaleFactor: 1.5,
+      loggedAmount: 90,
+    });
+
+    // Serving multiplier: 2 large eggs x 55 g = 110 g from 100 g egg base.
+    const eggAmount = resolveServingMultiplierAmount(2, 55);
+    expect(eggAmount).toBe(110);
+    expect(
+      scaleSavedFoodNutrition(
+        { referenceAmount: 100, kcal: 143, proteinG: 12.6, carbsG: 0.7, fatG: 9.5 },
+        eggAmount,
+      ),
+    ).toEqual({
+      kcal: 157,
+      proteinG: 13.9,
+      carbsG: 0.8,
+      fatG: 10.5,
+      scaleFactor: 1.1,
+      loggedAmount: 110,
+    });
+
+    // Floating-point drift guard.
+    expect(resolveServingMultiplierAmount(3, 0.1)).toBe(0.3);
+    expect(roundAmount(0.1 + 0.2)).toBe(0.3);
+    expect(Object.is(roundAmount(-0), 0)).toBe(true);
+    expect(roundAmount(Number.NaN)).toBe(0);
+    expect(roundAmount(1e21)).toBe(1e21);
+
+    // Zero-value food scales to positive 0 (never -0).
+    const zeroScaled = scaleSavedFoodNutrition(
+      { referenceAmount: 250, kcal: -0, proteinG: -0, carbsG: 0, fatG: 0 },
+      500,
+    );
+    expect(Object.is(zeroScaled.kcal, 0)).toBe(true);
+    expect(Object.is(zeroScaled.proteinG, 0)).toBe(true);
+    expect(Object.is(zeroScaled.carbsG, 0)).toBe(true);
+    expect(Object.is(zeroScaled.fatG, 0)).toBe(true);
+
+    // 4-4-9 threshold crossing when scaled up: 49 kcal / 100 g -> 98 kcal / 200 g.
+    expect(checkMacroCalorieConsistency(49, 0, 0, 0).hasWarning).toBe(false);
+    const crossed = scaleSavedFoodNutrition(
+      { referenceAmount: 100, kcal: 49, proteinG: 0, carbsG: 0, fatG: 0 },
+      200,
+    );
+    expect(
+      checkMacroCalorieConsistency(crossed.kcal, crossed.proteinG, crossed.carbsG, crossed.fatG)
+        .hasWarning,
+    ).toBe(true);
+
+    // Invalid inputs throw RangeError rather than producing NaN or Infinity.
+    for (const invalid of [0, -10, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() =>
+        scaleSavedFoodNutrition(
+          { referenceAmount: 100, kcal: 100, proteinG: 10, carbsG: 10, fatG: 2 },
+          invalid,
+        ),
+      ).toThrow(RangeError);
+      expect(() =>
+        scaleSavedFoodNutrition(
+          { referenceAmount: invalid, kcal: 100, proteinG: 10, carbsG: 10, fatG: 2 },
+          100,
+        ),
+      ).toThrow(RangeError);
+      expect(() => resolveServingMultiplierAmount(invalid, 55)).toThrow(RangeError);
+      expect(() => resolveServingMultiplierAmount(2, invalid)).toThrow(RangeError);
+    }
+    expect(() =>
+      scaleSavedFoodNutrition(
+        { referenceAmount: 100, kcal: Number.NaN, proteinG: 10, carbsG: 10, fatG: 2 },
+        100,
+      ),
+    ).toThrow(RangeError);
   });
 });

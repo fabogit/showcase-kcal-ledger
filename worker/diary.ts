@@ -10,6 +10,7 @@ import {
 } from "../shared/diary.ts";
 import { computeDailySummary, getLocalDateString } from "../shared/nutrition.ts";
 import { createDb } from "./db/client.ts";
+import { isForeignKeyConstraintError } from "./db/errors.ts";
 import { mealEntries } from "./db/schema.ts";
 import { buildHydrationByDateQuery, parseHydrationEntryRow } from "./hydration.ts";
 import { getOwnerSettings } from "./settings.ts";
@@ -35,6 +36,9 @@ export function parseMealEntryRow(row: Record<string, unknown>): MealEntry {
     rawInput: row.rawInput ?? null,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
+    savedFoodId: row.savedFoodId ?? null,
+    loggedAmount: row.loggedAmount ?? null,
+    loggedUnit: row.loggedUnit ?? null,
   };
 
   const parsed = MealEntrySchema.safeParse(candidate);
@@ -86,12 +90,16 @@ export async function getDailyDiary(
   };
 }
 
-export type CreateMealResult = { meal: MealEntry; created: boolean } | { conflictDeleted: true };
+export type CreateMealResult =
+  | { meal: MealEntry; created: boolean }
+  | { conflictDeleted: true }
+  | { invalidSavedFoodId: true };
 
 /**
  * Atomically inserts a Meal Entry with transparent idempotency on client_request_id.
  * Returns created=true on first write, created=false with the existing row on retry,
- * or conflictDeleted=true if deleted concurrently between DO NOTHING and follow-up SELECT.
+ * conflictDeleted=true if deleted concurrently between DO NOTHING and follow-up SELECT,
+ * or invalidSavedFoodId=true if a referenced saved_food_id fails the SQLite FK check.
  */
 export async function createMealEntry(
   db: D1Database,
@@ -103,27 +111,38 @@ export async function createMealEntry(
   const loggedAt = normalized.loggedAt ?? nowIso;
   const drizzleDb = createDb(db);
 
-  const [inserted] = await drizzleDb
-    .insert(mealEntries)
-    .values({
-      id,
-      clientRequestId: normalized.clientRequestId,
-      entryDate: normalized.entryDate,
-      loggedAt,
-      mealSlot: normalized.mealSlot,
-      name: normalized.name,
-      kcal: normalized.kcal,
-      proteinG: normalized.proteinG,
-      carbsG: normalized.carbsG,
-      fatG: normalized.fatG,
-      source: normalized.source,
-      assumption: normalized.assumption,
-      rawInput: normalized.rawInput,
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    })
-    .onConflictDoNothing({ target: mealEntries.clientRequestId })
-    .returning();
+  let inserted: typeof mealEntries.$inferSelect | undefined;
+  try {
+    [inserted] = await drizzleDb
+      .insert(mealEntries)
+      .values({
+        id,
+        clientRequestId: normalized.clientRequestId,
+        entryDate: normalized.entryDate,
+        loggedAt,
+        mealSlot: normalized.mealSlot,
+        name: normalized.name,
+        kcal: normalized.kcal,
+        proteinG: normalized.proteinG,
+        carbsG: normalized.carbsG,
+        fatG: normalized.fatG,
+        source: normalized.source,
+        assumption: normalized.assumption,
+        rawInput: normalized.rawInput,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        savedFoodId: normalized.savedFoodId,
+        loggedAmount: normalized.loggedAmount,
+        loggedUnit: normalized.loggedUnit,
+      })
+      .onConflictDoNothing({ target: mealEntries.clientRequestId })
+      .returning();
+  } catch (error) {
+    if (normalized.savedFoodId !== null && isForeignKeyConstraintError(error)) {
+      return { invalidSavedFoodId: true };
+    }
+    throw error;
+  }
 
   if (inserted) {
     return { meal: parseMealEntryRow(inserted), created: true };
@@ -185,6 +204,12 @@ export async function updateMealEntry(
   }
   if (normalized.assumption !== undefined) {
     patch.assumption = normalized.assumption;
+  }
+  if (normalized.loggedAmount !== undefined) {
+    patch.loggedAmount = normalized.loggedAmount;
+  }
+  if (normalized.loggedUnit !== undefined) {
+    patch.loggedUnit = normalized.loggedUnit;
   }
 
   const [updated] = await createDb(db)

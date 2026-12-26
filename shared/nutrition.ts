@@ -251,3 +251,88 @@ export function formatLocalTime(isoTimestamp: string, timeZone = "UTC"): string 
   const minute = extractPart(parts, "minute").padStart(2, "0");
   return `${hour}:${minute}`;
 }
+
+export interface SavedFoodNutritionLike extends MealMacrosLike {
+  referenceAmount: number;
+}
+
+export interface ScaledNutritionResult {
+  kcal: number;
+  proteinG: number;
+  carbsG: number;
+  fatG: number;
+  scaleFactor: number;
+  loggedAmount: number;
+}
+
+/**
+ * Rounds a positive portion amount to 0.001 precision without IEEE-754 decimal drift,
+ * scientific-notation NaN bugs, or signed zero (-0).
+ */
+export function roundAmount(value: number): number {
+  if (!Number.isFinite(value)) {
+    return 0;
+  }
+  if (Math.abs(value) >= 1e20) {
+    return Math.round(value);
+  }
+  const rounded = Math.round(Number(`${value.toFixed(6)}e3`)) / 1000;
+  return rounded === 0 ? 0 : rounded;
+}
+
+/**
+ * Deterministically scales a Saved Food's reference nutrition to loggedAmount
+ * using value * (loggedAmount / referenceAmount).
+ */
+export function scaleSavedFoodNutrition(
+  food: SavedFoodNutritionLike,
+  loggedAmount: number,
+): ScaledNutritionResult {
+  if (
+    !Number.isFinite(food.referenceAmount) ||
+    food.referenceAmount <= 0 ||
+    !Number.isFinite(loggedAmount) ||
+    loggedAmount <= 0
+  ) {
+    throw new RangeError("Reference amount and logged amount must be positive finite numbers.");
+  }
+  if (
+    !Number.isFinite(food.kcal) ||
+    !Number.isFinite(food.proteinG) ||
+    !Number.isFinite(food.carbsG) ||
+    !Number.isFinite(food.fatG)
+  ) {
+    throw new RangeError("Nutrition values must be finite numbers.");
+  }
+
+  const scaleFactor = loggedAmount / food.referenceAmount;
+  const kcal = Math.round(food.kcal * scaleFactor);
+  return {
+    kcal: kcal === 0 ? 0 : kcal,
+    proteinG: roundMacroG(food.proteinG * scaleFactor),
+    carbsG: roundMacroG(food.carbsG * scaleFactor),
+    fatG: roundMacroG(food.fatG * scaleFactor),
+    scaleFactor,
+    loggedAmount: roundAmount(loggedAmount),
+  };
+}
+
+/**
+ * Resolves a default serving multiplier into an exact amount in the Saved Food's referenceUnit.
+ */
+export function resolveServingMultiplierAmount(
+  servingCount: number,
+  defaultServingAmount: number,
+): number {
+  if (
+    !Number.isFinite(servingCount) ||
+    servingCount <= 0 ||
+    !Number.isFinite(defaultServingAmount) ||
+    defaultServingAmount <= 0
+  ) {
+    throw new RangeError(
+      "Serving count and default serving amount must be positive finite numbers.",
+    );
+  }
+  return roundAmount(servingCount * defaultServingAmount);
+}

@@ -102,6 +102,9 @@ describe("App authentication and shell seam", () => {
       if (url.includes("/api/diary")) {
         return jsonResponse(makeEmptyDiaryResponse());
       }
+      if (url.includes("/api/saved-foods")) {
+        return jsonResponse({ items: [] });
+      }
       if (url.endsWith("/api/settings")) {
         return jsonResponse({
           dailyKcalTarget: 2000,
@@ -131,7 +134,7 @@ describe("App authentication and shell seam", () => {
       "aria-current",
       "page",
     );
-    expect(screen.getByRole("heading", { name: "Saved Foods" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Saved Foods" })).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Settings" }));
     expect(await screen.findByRole("heading", { name: "Daily Targets" })).toBeInTheDocument();
@@ -273,6 +276,9 @@ describe("App authentication and shell seam", () => {
       if (url.includes("/api/diary")) {
         return jsonResponse(makeEmptyDiaryResponse());
       }
+      if (url.includes("/api/saved-foods")) {
+        return jsonResponse({ items: [] });
+      }
       if (url.endsWith("/api/settings")) {
         if (!settingsAuthorized) {
           return jsonResponse({ error: "Unauthorized" }, 401);
@@ -379,6 +385,9 @@ describe("App authentication and shell seam", () => {
             rawInput: null,
             createdAt: "2026-12-20T12:00:00.000Z",
             updatedAt: "2026-12-20T12:00:00.000Z",
+            savedFoodId: null,
+            loggedAmount: null,
+            loggedUnit: null,
           },
           201,
         );
@@ -403,5 +412,120 @@ describe("App authentication and shell seam", () => {
     await user.click(screen.getByRole("button", { name: "Previous day" }));
     expect(await screen.findByRole("status")).toHaveTextContent(/Your Owner session expired/i);
     expect(screen.getByLabelText("Owner passphrase")).toBeEnabled();
+  });
+
+  it("consumes one-shot target date when jumping from Saved Foods Open Diary button to Diary (5B-i)", async () => {
+    const user = userEvent.setup();
+    const requestedDiaryDates: string[] = [];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url =
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/api/auth/me")) {
+        return jsonResponse({ authenticated: true, mode: "owner", configured: true });
+      }
+      if (url.includes("/api/diary")) {
+        const parsed = new URL(url, "http://localhost");
+        const dateParam = parsed.searchParams.get("date");
+        requestedDiaryDates.push(dateParam ?? "today");
+        return jsonResponse(makeEmptyDiaryResponse(dateParam ?? "2026-12-20"));
+      }
+      if (url.endsWith("/api/settings")) {
+        return jsonResponse({
+          dailyKcalTarget: 2000,
+          dailyProteinTargetG: 150,
+          dailyCarbsTargetG: 220,
+          dailyFatTargetG: 70,
+          dailyWaterTargetMl: 2000,
+          timezone: "UTC",
+          defaultEstimationMode: "hybrid",
+          updatedAt: null,
+        });
+      }
+      if (url.includes("/api/saved-foods")) {
+        return jsonResponse({
+          items: [
+            {
+              id: "sf-jump",
+              name: "Oats",
+              normalizedName: "oats",
+              referenceAmount: 100,
+              referenceUnit: "g",
+              defaultServingAmount: null,
+              defaultServingLabel: null,
+              kcal: 389,
+              proteinG: 16.9,
+              carbsG: 66.3,
+              fatG: 6.9,
+              createdAt: "2026-12-20T08:00:00.000Z",
+              updatedAt: "2026-12-20T08:00:00.000Z",
+              usageCount: 0,
+              lastUsedAt: null,
+            },
+          ],
+        });
+      }
+      if (url.endsWith("/api/meals") && init?.method === "POST") {
+        const rawBody = typeof init.body === "string" ? init.body : "{}";
+        const body = JSON.parse(rawBody) as {
+          clientRequestId: string;
+          entryDate: string;
+          mealSlot: "breakfast" | "lunch" | "dinner" | "snack" | null;
+          name: string;
+          kcal: number;
+          proteinG: number;
+          carbsG: number;
+          fatG: number;
+          savedFoodId: string | null;
+          loggedAmount: number | null;
+          loggedUnit: "g" | "ml" | "serving" | null;
+        };
+        return jsonResponse(
+          {
+            id: "meal-jump-1",
+            clientRequestId: body.clientRequestId,
+            entryDate: body.entryDate,
+            loggedAt: "2026-12-18T08:00:00.000Z",
+            mealSlot: body.mealSlot,
+            name: body.name,
+            kcal: body.kcal,
+            proteinG: body.proteinG,
+            carbsG: body.carbsG,
+            fatG: body.fatG,
+            source: "saved_food",
+            assumption: null,
+            rawInput: null,
+            createdAt: "2026-12-18T08:00:00.000Z",
+            updatedAt: "2026-12-18T08:00:00.000Z",
+            savedFoodId: body.savedFoodId,
+            loggedAmount: body.loggedAmount,
+            loggedUnit: body.loggedUnit,
+          },
+          201,
+        );
+      }
+      return jsonResponse({ error: "Not found" }, 404);
+    });
+
+    render(<App />);
+    await screen.findByText("0 / 2000 kcal");
+
+    await user.click(screen.getByRole("button", { name: "Saved Foods" }));
+    await screen.findByText("Oats");
+    await user.click(screen.getByRole("button", { name: "Log Oats to Diary" }));
+    const dateInput = screen.getByLabelText("Diary date");
+    await user.clear(dateInput);
+    await user.type(dateInput, "2026-12-18");
+    await user.click(screen.getByRole("button", { name: "Confirm log" }));
+
+    await user.click(await screen.findByRole("button", { name: "Open Diary" }));
+    expect(await screen.findByLabelText("Diary date")).toHaveValue("2026-12-18");
+
+    // Switching away and back to Diary manually opens default today (not pinned to 2026-12-18).
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    await screen.findByRole("heading", { name: "Daily Targets" });
+    await user.click(screen.getByRole("button", { name: "Diary" }));
+    expect(await screen.findByLabelText("Diary date")).toHaveValue("2026-12-20");
+    expect(requestedDiaryDates).toEqual(["today", "2026-12-18", "today"]);
   });
 });
