@@ -428,8 +428,9 @@ describe("DemoRepository seam", () => {
     expect(missingKeyError).toMatchObject({
       status: 503,
       code: "missing_api_key",
-      message: expect.stringMatching(/Demo Sandbox/i),
+      message: expect.stringMatching(/Settings/i),
     });
+    expect((missingKeyError as ApiError).message).not.toMatch(/coming soon/i);
     expect((missingKeyError as ApiError).message).not.toMatch(/on this server/i);
 
     // Already-aborted AbortSignal rejects with raw AbortError (NOT wrapped in ApiError)
@@ -441,6 +442,84 @@ describe("DemoRepository seam", () => {
       (error: unknown) =>
         (error instanceof DOMException || error instanceof Error) && error.name === "AbortError",
     );
+
+    // Tightened isAbortError: custom signal.reason propagates, while unrelated errors thrown
+    // after signal.aborted are NOT swallowed as aborts; TimeoutError maps to 504.
+    const customReason = new Error("custom abort reason");
+    const customAbortController = new AbortController();
+    const errorAfterAbort = new TypeError("unrelated failure");
+    const abortEdgeRepo = makeRepo({
+      estimationProvider: {
+        id: "abort_edge",
+        async estimate(req) {
+          if (req.text === "custom-reason") {
+            customAbortController.abort(customReason);
+            throw customReason;
+          }
+          if (req.text === "unrelated-after-abort") {
+            customAbortController.abort(customReason);
+            throw errorAfterAbort;
+          }
+          throw new EstimationProviderError("timeout", "Timed out.");
+        },
+      },
+    });
+    await expect(
+      abortEdgeRepo.estimateMeal(
+        { text: "custom-reason", mode: "ai_only" },
+        customAbortController.signal,
+      ),
+    ).rejects.toBe(customReason);
+
+    const unrelatedController = new AbortController();
+    const unrelatedRepo = makeRepo({
+      estimationProvider: {
+        id: "unrelated_edge",
+        async estimate() {
+          unrelatedController.abort(new Error("different reason"));
+          throw errorAfterAbort;
+        },
+      },
+    });
+    await expect(
+      unrelatedRepo.estimateMeal(
+        { text: "unrelated-after-abort", mode: "ai_only" },
+        unrelatedController.signal,
+      ),
+    ).rejects.toBe(errorAfterAbort);
+
+    await expect(
+      abortEdgeRepo.estimateMeal({ text: "timeout-case", mode: "ai_only" }),
+    ).rejects.toMatchObject({ status: 504, code: "timeout" });
+
+    // Lazy buildSavedFoodList("") check: NOT called on hybrid exact hit, overflow, manual, or ai_only.
+    const aiOnlyStubRepo = makeRepo({
+      estimationProvider: {
+        id: "stub_ai",
+        async estimate(req) {
+          return {
+            items: [],
+            waterMl: 0,
+            providerId: "stub_ai",
+            inferredMealSlot: null,
+            rawInput: req.text,
+            fallbackSuggested: false,
+          };
+        },
+      },
+    });
+    const buildListSpy = vi.spyOn(
+      aiOnlyStubRepo as unknown as { buildSavedFoodList: (q: string) => unknown[] },
+      "buildSavedFoodList",
+    );
+    await aiOnlyStubRepo.estimateMeal({ text: "50g rolled oats", mode: "hybrid" });
+    await expect(
+      aiOnlyStubRepo.estimateMeal({ text: "50000g rolled oats", mode: "hybrid" }),
+    ).rejects.toMatchObject({ status: 400 });
+    await aiOnlyStubRepo.estimateMeal({ text: "toast", mode: "manual" });
+    await aiOnlyStubRepo.estimateMeal({ text: "50g rolled oats", mode: "ai_only" });
+    expect(buildListSpy).not.toHaveBeenCalled();
+    buildListSpy.mockRestore();
 
     // Injected EstimationProvider receives <= 30 candidates on hybrid miss, [] on ai_only, and maps errors
     const providerEstimate = vi.fn<EstimationProvider["estimate"]>(async (req) => {

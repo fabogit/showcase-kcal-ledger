@@ -1,6 +1,8 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { GEMINI_API_REVISION_HEADER, GEMINI_INTERACTIONS_ENDPOINT } from "../shared/estimation.ts";
+import { DEMO_BYOK_STORAGE_KEY, clearDemoByokKey } from "./data/demoByokKey.ts";
 import App from "./App.tsx";
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -44,9 +46,11 @@ function makeEmptyDiaryResponse(date = "2026-12-20") {
 describe("App authentication and shell seam", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    clearDemoByokKey();
     document.documentElement.classList.remove("dark");
     document.documentElement.classList.add("light");
     localStorage.clear();
+    sessionStorage.clear();
   });
 
   it("renders LoginView when unauthenticated and surfaces unconfigured-secrets state", async () => {
@@ -620,8 +624,153 @@ describe("App authentication and shell seam", () => {
 
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(setItemSpy).not.toHaveBeenCalled();
-    expect(removeItemSpy).not.toHaveBeenCalled();
     expect(clearSpy).not.toHaveBeenCalled();
+    // Exit Demo unconditionally purges only the Demo BYOK sessionStorage key (3A).
+    expect(removeItemSpy.mock.calls).toEqual([[DEMO_BYOK_STORAGE_KEY]]);
+  });
+
+  it("runs Demo BYOK Gemini estimation directly from browser, preserves key across Reset Demo & reload entry, aborts mid-request on Reset Demo, and purges key on Exit Demo & Owner login", async () => {
+    const user = userEvent.setup();
+    const localSetSpy = vi.spyOn(localStorage, "setItem");
+
+    // Pre-seed sessionStorage to verify handleEnterDemo does NOT clear it (same-tab F5 reload hygiene).
+    sessionStorage.setItem(DEMO_BYOK_STORAGE_KEY, "AIzaSyPreSeededKey");
+
+    let abortObserved = false;
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(jsonResponse({ authenticated: false, mode: null, configured: true }))
+      .mockImplementationOnce(async (input) => {
+        expect(input).toBe(GEMINI_INTERACTIONS_ENDPOINT);
+        return new Response(
+          JSON.stringify({
+            id: "inter-demo-1",
+            object: "interaction",
+            status: "completed",
+            steps: [
+              {
+                type: "model_output",
+                content: [
+                  {
+                    type: "text",
+                    text: JSON.stringify({
+                      items: [
+                        {
+                          name: "Demo Pasta Bowl",
+                          kcal: 450,
+                          proteinG: 18,
+                          carbsG: 70,
+                          fatG: 10,
+                          mealSlot: "lunch",
+                          confidence: "high",
+                          assumption: "1 medium bowl",
+                          savedFoodId: null,
+                          loggedAmount: null,
+                          loggedUnit: null,
+                        },
+                      ],
+                      waterMl: 0,
+                      inferredMealSlot: "lunch",
+                    }),
+                  },
+                ],
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      })
+      .mockImplementationOnce(async (_input, init) => {
+        return await new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            abortObserved = true;
+            reject(init.signal?.reason ?? new DOMException("Aborted", "AbortError"));
+          });
+        });
+      });
+
+    render(<App />);
+    await screen.findByRole("button", { name: "Enter Demo Sandbox" });
+    fetchSpy.mockClear();
+
+    await user.click(screen.getByRole("button", { name: "Enter Demo Sandbox" }));
+    expect(await screen.findByText("1075 / 2200 kcal")).toBeInTheDocument();
+    // Pre-seeded key preserved on Enter Demo
+    expect(sessionStorage.getItem(DEMO_BYOK_STORAGE_KEY)).toBe("AIzaSyPreSeededKey");
+
+    // Estimate calls Google Gemini directly (never /api/*) and feeds Preview & Confirm
+    await user.type(
+      screen.getByLabelText("Quick log (text or keyboard dictation)"),
+      "pasta bowl for lunch",
+    );
+    await user.click(screen.getByRole("button", { name: "Estimate" }));
+    expect(await screen.findByText("AI estimate")).toBeInTheDocument();
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const [geminiUrl, geminiInit] = fetchSpy.mock.calls[0] ?? [];
+    expect(geminiUrl).toBe(GEMINI_INTERACTIONS_ENDPOINT);
+    const geminiUrlText = typeof geminiUrl === "string" ? geminiUrl : "";
+    expect(geminiUrlText).not.toContain("/api/");
+    expect(geminiUrlText).not.toContain("?key=");
+    const geminiHeaders = geminiInit?.headers as Record<string, string>;
+    expect(geminiHeaders["x-goog-api-key"]).toBe("AIzaSyPreSeededKey");
+    expect(geminiHeaders["Api-Revision"]).toBe(GEMINI_API_REVISION_HEADER);
+
+    await user.click(screen.getByRole("button", { name: /Confirm & Save \(1\)/i }));
+    expect(await screen.findByText("1525 / 2200 kcal")).toBeInTheDocument();
+
+    // Start an in-flight BYOK request and click Reset Demo mid-request:
+    // aborts cleanly without error banner AND preserves BYOK key (3A).
+    await user.type(
+      screen.getByLabelText("Quick log (text or keyboard dictation)"),
+      "in-flight salad",
+    );
+    await user.click(screen.getByRole("button", { name: "Estimate" }));
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(2));
+    await user.click(screen.getByRole("button", { name: "Reset Demo" }));
+    await waitFor(() => expect(abortObserved).toBe(true));
+    expect(await screen.findByText("1075 / 2200 kcal")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(sessionStorage.getItem(DEMO_BYOK_STORAGE_KEY)).toBe("AIzaSyPreSeededKey");
+
+    // Exit Demo from top banner WITHOUT ever opening Settings purges sessionStorage key
+    await user.click(screen.getByRole("button", { name: "Exit Demo" }));
+    expect(await screen.findByRole("button", { name: "Enter Demo Sandbox" })).toBeInTheDocument();
+    expect(sessionStorage.getItem(DEMO_BYOK_STORAGE_KEY)).toBeNull();
+
+    // Defensive clear on Owner login & zero BYOK UI in Owner mode
+    sessionStorage.setItem(DEMO_BYOK_STORAGE_KEY, "AIzaSyStaleBeforeOwner");
+    fetchSpy.mockClear();
+    fetchSpy
+      .mockResolvedValueOnce(jsonResponse({ authenticated: true, mode: "owner" }))
+      .mockResolvedValueOnce(jsonResponse(makeEmptyDiaryResponse("2026-12-20")))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          dailyKcalTarget: 2000,
+          dailyProteinTargetG: 150,
+          dailyCarbsTargetG: 220,
+          dailyFatTargetG: 70,
+          dailyWaterTargetMl: 2000,
+          timezone: "UTC",
+          defaultEstimationMode: "hybrid",
+          updatedAt: null,
+        }),
+      );
+
+    await user.type(screen.getByLabelText("Owner passphrase"), "owner-passphrase-16ch");
+    await user.click(screen.getByRole("button", { name: "Unlock ledger" }));
+    expect(await screen.findByText("0 / 2000 kcal")).toBeInTheDocument();
+    expect(sessionStorage.getItem(DEMO_BYOK_STORAGE_KEY)).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    expect(await screen.findByRole("heading", { name: "Owner Session" })).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: "Demo Gemini API Key (BYOK)" }),
+    ).not.toBeInTheDocument();
+
+    for (const [url, init] of fetchSpy.mock.calls) {
+      expect(typeof url === "string" ? url : "").toMatch(/^\/api\//);
+      expect(JSON.stringify(init ?? {})).not.toContain("AIzaSyStaleBeforeOwner");
+    }
+    expect(localSetSpy).not.toHaveBeenCalled();
   });
 
   it("allows entering Demo Sandbox when /api/auth/me fails and exits back to the connection error state", async () => {

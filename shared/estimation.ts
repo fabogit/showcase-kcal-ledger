@@ -32,6 +32,7 @@ export const ESTIMATION_CONFIDENCE_LEVELS = ["high", "medium", "low"] as const;
 export const ESTIMATION_ITEM_SOURCES = ["estimated", "saved_food"] as const;
 export const ESTIMATION_ERROR_CODES = [
   "missing_api_key",
+  "invalid_api_key",
   "rate_limited",
   "upstream_unavailable",
   "timeout",

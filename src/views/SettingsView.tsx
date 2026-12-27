@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { DEFAULT_GEMINI_MODEL } from "../../shared/estimation.ts";
 import {
   SETTINGS_FIELDS,
   UpdateSettingsRequestSchema,
@@ -16,6 +17,12 @@ import {
   normalizeBrowserTimeZone,
 } from "../../shared/timezone.ts";
 import { ApiError } from "../data/apiError.ts";
+import {
+  clearDemoByokKey,
+  getDemoByokKeyStatus,
+  setDemoByokKey,
+  type DemoByokKeyStatus,
+} from "../data/demoByokKey.ts";
 import type { DataRepository } from "../data/repository.ts";
 import { parseStrictInteger, parseStrictNumber } from "./numberParsing.ts";
 
@@ -171,6 +178,15 @@ export function SettingsView({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [saveSuccess, setSaveSuccess] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [byokStatus, setByokStatus] = useState<DemoByokKeyStatus>(() =>
+    repository.mode === "demo"
+      ? getDemoByokKeyStatus()
+      : { configured: false, persistence: "none" },
+  );
+  const [byokInput, setByokInput] = useState("");
+  const [showByokKey, setShowByokKey] = useState(false);
+  const [byokError, setByokError] = useState<string | null>(null);
+  const [byokNotice, setByokNotice] = useState<string | null>(null);
 
   const allTimeZones = useMemo(() => getSupportedTimeZones(), []);
 
@@ -369,6 +385,36 @@ export function SettingsView({
     } finally {
       setSaving(false);
     }
+  }
+
+  function handleSaveByokKey(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setByokError(null);
+    setByokNotice(null);
+
+    const result = setDemoByokKey(byokInput);
+    if (!result.ok) {
+      setByokError(result.error);
+      return;
+    }
+
+    setByokStatus(getDemoByokKeyStatus());
+    setByokInput("");
+    setShowByokKey(false);
+    setByokNotice(
+      result.persistence === "memory"
+        ? "Demo Gemini API key saved in memory only for this page view because sessionStorage is unavailable."
+        : "Demo Gemini API key saved in sessionStorage for this tab session.",
+    );
+  }
+
+  function handleRemoveByokKey() {
+    clearDemoByokKey();
+    setByokStatus(getDemoByokKeyStatus());
+    setByokInput("");
+    setShowByokKey(false);
+    setByokError(null);
+    setByokNotice("Demo Gemini API key removed from this session.");
   }
 
   if (loading) {
@@ -590,6 +636,107 @@ export function SettingsView({
           </div>
         </form>
       </section>
+
+      {repository.mode === "demo" ? (
+        <section className="m3-card stack-md" aria-labelledby="demo-byok-heading">
+          <div className="stack-sm">
+            <div className="byok-header-row">
+              <h2 id="demo-byok-heading" className="section-title">
+                Demo Gemini API Key (BYOK)
+              </h2>
+              <span
+                className={
+                  byokStatus.persistence === "memory" ? "m3-chip m3-chip-warning" : "m3-chip"
+                }
+              >
+                {byokStatus.persistence === "session"
+                  ? "Configured for this tab session"
+                  : byokStatus.persistence === "memory"
+                    ? "Configured in memory only"
+                    : "Not set"}
+              </span>
+            </div>
+            <p className="muted-text">
+              Optional. Stored strictly in this browser tab&apos;s sessionStorage (or RAM if storage
+              is blocked). Requests go directly from your browser to the Google Gemini API (store:
+              false) — never sent to the Kcal Ledger Worker and never saved to localStorage. Cleared
+              on Remove key, Exit Demo, or closing this tab.
+            </p>
+            <p className="muted-text">
+              Model: <code>{DEFAULT_GEMINI_MODEL}</code> (read-only)
+            </p>
+          </div>
+
+          <form className="stack-sm" noValidate onSubmit={handleSaveByokKey}>
+            <label htmlFor="demo-byok-gemini-key" className="field-label">
+              Gemini API key
+            </label>
+            <div className="m3-field-group">
+              <input
+                id="demo-byok-gemini-key"
+                name="demoGeminiApiKey"
+                type={showByokKey ? "text" : "password"}
+                className="m3-input"
+                value={byokInput}
+                onChange={(event) => {
+                  setByokInput(event.target.value);
+                  setByokError(null);
+                  setByokNotice(null);
+                }}
+                placeholder="Paste your Gemini API key"
+                autoComplete="off"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                aria-invalid={Boolean(byokError) || undefined}
+                aria-describedby={
+                  byokError ? "demo-byok-key-hint demo-byok-key-error" : "demo-byok-key-hint"
+                }
+              />
+              <button
+                type="button"
+                className="m3-btn-outlined"
+                aria-pressed={showByokKey}
+                aria-label={showByokKey ? "Hide API key" : "Show API key"}
+                onClick={() => setShowByokKey((prev) => !prev)}
+              >
+                {showByokKey ? "Hide" : "Show"}
+              </button>
+            </div>
+            <p id="demo-byok-key-hint" className="muted-text">
+              The input clears after saving and is never re-populated from storage. To rotate your
+              key, paste a new one and save.
+            </p>
+            {byokError ? (
+              <span id="demo-byok-key-error" className="field-error" role="alert">
+                {byokError}
+              </span>
+            ) : null}
+            {byokNotice ? (
+              <output
+                className={
+                  byokStatus.persistence === "memory" ? "m3-banner-warning" : "m3-banner-success"
+                }
+              >
+                {byokNotice}
+              </output>
+            ) : null}
+            <div className="diary-meal-actions">
+              <button type="submit" className="m3-btn-filled">
+                Save key
+              </button>
+              <button
+                type="button"
+                className="m3-btn-outlined"
+                disabled={!byokStatus.configured}
+                onClick={handleRemoveByokKey}
+              >
+                Remove key
+              </button>
+            </div>
+          </form>
+        </section>
+      ) : null}
 
       <section className="m3-card stack-sm" aria-labelledby="settings-session-heading">
         {repository.mode === "demo" ? (

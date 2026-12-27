@@ -161,6 +161,19 @@ html.dark .m3-card {
   font-size: 0.875rem;
 }
 
+.m3-banner-error .m3-btn-outlined {
+  color: var(--md-sys-color-on-error-container);
+  border-color: var(--md-sys-color-on-error-container);
+}
+
+.byok-header-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 0.75rem;
+}
+
 .m3-banner-success {
   display: block;
   background-color: var(--md-sys-color-tertiary-container);

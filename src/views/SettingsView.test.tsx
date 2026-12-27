@@ -1,6 +1,8 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { DEFAULT_GEMINI_MODEL } from "../../shared/estimation.ts";
+import { DEMO_BYOK_STORAGE_KEY, clearDemoByokKey } from "../data/demoByokKey.ts";
 
 const { simulatedUnsupportedZones } = vi.hoisted(() => ({
   simulatedUnsupportedZones: new Set<string>(),
@@ -78,6 +80,9 @@ function noopLogout(): Promise<void> {
 describe("SettingsView seam", () => {
   afterEach(() => {
     simulatedUnsupportedZones.clear();
+    clearDemoByokKey();
+    sessionStorage.clear();
+    localStorage.clear();
     vi.restoreAllMocks();
   });
 
@@ -400,5 +405,102 @@ describe("SettingsView seam", () => {
     const exitButton = screen.getByRole("button", { name: "Exit Demo" });
     await user.click(exitButton);
     expect(onExit).toHaveBeenCalledTimes(1);
+  });
+
+  it("never renders the Demo BYOK Gemini card in Owner mode", async () => {
+    const ownerRepo = createStubRepository({ mode: "owner" });
+    render(
+      <SettingsView repository={ownerRepo} loggingOut={false} onLogout={vi.fn<() => void>()} />,
+    );
+
+    expect(await screen.findByRole("heading", { name: "Owner Session" })).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: "Demo Gemini API Key (BYOK)" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Gemini API key")).not.toBeInTheDocument();
+  });
+
+  it("manages Demo BYOK Gemini key strictly in sessionStorage with isolated form, validation, Show/Hide reset, input clear, and RAM fallback notice", async () => {
+    const user = userEvent.setup();
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const localSetSpy = vi.spyOn(localStorage, "setItem");
+    const updateSettingsSpy = vi.fn<DataRepository["updateSettings"]>();
+    const demoRepo = createStubRepository({
+      mode: "demo",
+      updateSettings: updateSettingsSpy,
+    });
+
+    render(
+      <SettingsView repository={demoRepo} loggingOut={false} onLogout={vi.fn<() => void>()} />,
+    );
+
+    expect(
+      await screen.findByRole("heading", { name: "Demo Gemini API Key (BYOK)" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Not set")).toBeInTheDocument();
+    expect(screen.getByText(DEFAULT_GEMINI_MODEL)).toBeInTheDocument();
+    expect(screen.getByText(/sessionStorage/i)).toBeInTheDocument();
+    expect(screen.getByText(/never sent to the Kcal Ledger Worker/i)).toBeInTheDocument();
+
+    const keyInput = screen.getByLabelText("Gemini API key");
+    expect(keyInput).toHaveAttribute("type", "password");
+    expect(keyInput).toHaveAttribute("autocomplete", "off");
+    expect(keyInput).toHaveAttribute("spellcheck", "false");
+
+    const removeButton = screen.getByRole("button", { name: "Remove key" });
+    expect(removeButton).toBeDisabled();
+
+    // Validation rejects whitespace-only key without calling updateSettings or fetch
+    await user.type(keyInput, "   ");
+    await user.click(screen.getByRole("button", { name: "Save key" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Enter a Gemini API key.");
+    expect(keyInput).toHaveAttribute("aria-describedby", "demo-byok-key-hint demo-byok-key-error");
+    expect(updateSettingsSpy).not.toHaveBeenCalled();
+
+    // Show/Hide toggle works with aria-pressed and resets to hidden on Save
+    await user.clear(keyInput);
+    await user.type(keyInput, "AIzaSySettingsKey123");
+    const toggleButton = screen.getByRole("button", { name: "Show API key" });
+    expect(toggleButton).toHaveAttribute("aria-pressed", "false");
+    await user.click(toggleButton);
+    expect(keyInput).toHaveAttribute("type", "text");
+    expect(screen.getByRole("button", { name: "Hide API key" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    await user.click(screen.getByRole("button", { name: "Save key" }));
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      /saved in sessionStorage for this tab session/i,
+    );
+    expect(screen.getByText("Configured for this tab session")).toBeInTheDocument();
+    expect(keyInput).toHaveValue("");
+    expect(keyInput).toHaveAttribute("type", "password");
+    expect(screen.getByRole("button", { name: "Show API key" })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    expect(sessionStorage.getItem(DEMO_BYOK_STORAGE_KEY)).toBe("AIzaSySettingsKey123");
+    expect(removeButton).toBeEnabled();
+
+    // RAM fallback warning when sessionStorage.setItem throws SecurityError
+    vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => {
+      throw new DOMException("Blocked", "SecurityError");
+    });
+    await user.type(keyInput, "AIzaSyRamFallbackKey");
+    await user.click(screen.getByRole("button", { name: "Save key" }));
+    expect(await screen.findByRole("status")).toHaveTextContent(/saved in memory only/i);
+    expect(screen.getByText("Configured in memory only")).toBeInTheDocument();
+
+    // Remove key purges sessionStorage & RAM and resets status
+    await user.click(removeButton);
+    expect(await screen.findByRole("status")).toHaveTextContent(/removed from this session/i);
+    expect(screen.getByText("Not set")).toBeInTheDocument();
+    expect(sessionStorage.getItem(DEMO_BYOK_STORAGE_KEY)).toBeNull();
+    expect(removeButton).toBeDisabled();
+
+    expect(localSetSpy).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(updateSettingsSpy).not.toHaveBeenCalled();
   });
 });
