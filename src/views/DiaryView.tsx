@@ -963,6 +963,9 @@ export function DiaryView({
           : "AI estimation quota exceeded. Try again shortly or add your meal manually below.";
       }
       if (error.status === 503 && error.code === "missing_api_key") {
+        if (repository.mode === "demo") {
+          return error.message;
+        }
         return "AI estimation is not configured on this server. Add your meal manually below.";
       }
       if (error.status === 504) {

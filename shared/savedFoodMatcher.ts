@@ -1,20 +1,11 @@
-import {
-  MEAL_ASSUMPTION_MAX,
-  MEAL_KCAL_MAX,
-  MEAL_MACRO_MAX,
-  type MealSlot,
-} from "../../shared/diary.ts";
-import type { EstimationItem, SavedFoodCandidate } from "../../shared/estimation.ts";
+import { MEAL_ASSUMPTION_MAX, MEAL_KCAL_MAX, MEAL_MACRO_MAX, type MealSlot } from "./diary.ts";
+import type { EstimationItem, SavedFoodCandidate } from "./estimation.ts";
 import {
   checkMacroCalorieConsistency,
   resolveServingMultiplierAmount,
   scaleSavedFoodNutrition,
-} from "../../shared/nutrition.ts";
-import {
-  SAVED_FOOD_AMOUNT_MAX,
-  normalizeSavedFoodName,
-  type ReferenceUnit,
-} from "../../shared/savedFoods.ts";
+} from "./nutrition.ts";
+import { SAVED_FOOD_AMOUNT_MAX, normalizeSavedFoodName, type ReferenceUnit } from "./savedFoods.ts";
 
 export interface ParsedSavedFoodQuery {
   readonly normalizedName: string;

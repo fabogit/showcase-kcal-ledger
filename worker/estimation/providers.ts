@@ -23,18 +23,28 @@ import {
   resolveServingMultiplierAmount,
   scaleSavedFoodNutrition,
 } from "../../shared/nutrition.ts";
+import {
+  HYBRID_PROVIDER_ID,
+  HybridEstimationProvider,
+  MANUAL_PROVIDER_ID,
+  ManualFallbackProvider,
+  SAVED_FOODS_LOCAL_PROVIDER_ID,
+  SavedFoodScaleOverflowError,
+  type HybridEstimationProviderOptions,
+} from "../../shared/estimationProviders.ts";
 import { SAVED_FOOD_AMOUNT_MAX } from "../../shared/savedFoods.ts";
 import type { GeminiStructuredClient } from "./geminiClient.ts";
-import {
-  matchSavedFoodCandidate,
-  parseSavedFoodQuery,
-  type ParsedSavedFoodQuery,
-} from "./savedFoodMatcher.ts";
 
-export const MANUAL_PROVIDER_ID = "manual";
-export const SAVED_FOODS_LOCAL_PROVIDER_ID = "saved_foods_local";
+export {
+  HYBRID_PROVIDER_ID,
+  HybridEstimationProvider,
+  MANUAL_PROVIDER_ID,
+  ManualFallbackProvider,
+  SAVED_FOODS_LOCAL_PROVIDER_ID,
+  SavedFoodScaleOverflowError,
+  type HybridEstimationProviderOptions,
+};
 export const GEMINI_PROVIDER_ID = "gemini";
-export const HYBRID_PROVIDER_ID = "hybrid";
 
 const SYSTEM_INSTRUCTION = [
   "You are a nutrition extraction assistant for Kcal Ledger.",
@@ -99,24 +109,6 @@ function trimOptionalText(value: string | null, maxLength: number): string | nul
     return null;
   }
   return trimmed.length <= maxLength ? trimmed : trimmed.slice(0, maxLength);
-}
-
-/**
- * Zero-network fallback provider signaling direct manual entry in Preview/Diary.
- */
-export class ManualFallbackProvider implements EstimationProvider {
-  readonly id = MANUAL_PROVIDER_ID;
-
-  async estimate(request: EstimationRequest): Promise<EstimationResponse> {
-    return {
-      items: [],
-      waterMl: 0,
-      providerId: MANUAL_PROVIDER_ID,
-      inferredMealSlot: request.defaultMealSlot ?? null,
-      rawInput: request.text.trim(),
-      fallbackSuggested: true,
-    };
-  }
 }
 
 export interface GeminiEstimationProviderOptions {
@@ -288,85 +280,5 @@ export class GeminiEstimationProvider implements EstimationProvider {
     }
 
     return validated.data;
-  }
-}
-
-export class SavedFoodScaleOverflowError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "SavedFoodScaleOverflowError";
-  }
-}
-
-export interface HybridEstimationProviderOptions {
-  readonly manualProvider: EstimationProvider;
-  readonly fallbackProvider: EstimationProvider;
-  readonly lookupExactSavedFood?: (normalizedName: string) => Promise<SavedFoodCandidate | null>;
-}
-
-/**
- * Default strategy provider honoring all 3 Estimation Modes:
- * - manual: delegates immediately to ManualFallbackProvider (zero DB/AI calls).
- * - hybrid: checks exact normalized Saved Food match first (zero Gemini calls on hit;
- *           throws SavedFoodScaleOverflowError on overflow per Amendment #2), else delegates
- *           to fallbackProvider with bounded candidate Saved Foods.
- * - ai_only: skips local pre-matching AND passes savedFoods: [] (pure zero-shot per D3-b).
- */
-export class HybridEstimationProvider implements EstimationProvider {
-  readonly id = HYBRID_PROVIDER_ID;
-  private readonly manualProvider: EstimationProvider;
-  private readonly fallbackProvider: EstimationProvider;
-  private readonly lookupExactSavedFood?: (
-    normalizedName: string,
-  ) => Promise<SavedFoodCandidate | null>;
-
-  constructor(options: HybridEstimationProviderOptions) {
-    this.manualProvider = options.manualProvider;
-    this.fallbackProvider = options.fallbackProvider;
-    this.lookupExactSavedFood = options.lookupExactSavedFood;
-  }
-
-  async estimate(
-    request: EstimationRequest,
-    context?: EstimationContext,
-  ): Promise<EstimationResponse> {
-    if (request.mode === "manual") {
-      return this.manualProvider.estimate(request, context);
-    }
-
-    if (request.mode === "ai_only") {
-      return this.fallbackProvider.estimate({ ...request, savedFoods: [] }, context);
-    }
-
-    const parsedQuery: ParsedSavedFoodQuery | null = parseSavedFoodQuery(request.text);
-    if (parsedQuery) {
-      const candidate = this.lookupExactSavedFood
-        ? await this.lookupExactSavedFood(parsedQuery.normalizedName)
-        : (request.savedFoods.find((food) => food.normalizedName === parsedQuery.normalizedName) ??
-          null);
-
-      if (candidate) {
-        const matchResult = matchSavedFoodCandidate(
-          candidate,
-          parsedQuery,
-          request.defaultMealSlot ?? null,
-        );
-        if (matchResult.kind === "overflow") {
-          throw new SavedFoodScaleOverflowError(matchResult.message);
-        }
-        if (matchResult.kind === "match") {
-          return {
-            items: [matchResult.item],
-            waterMl: 0,
-            providerId: SAVED_FOODS_LOCAL_PROVIDER_ID,
-            inferredMealSlot: request.defaultMealSlot ?? null,
-            rawInput: request.text.trim(),
-            fallbackSuggested: false,
-          };
-        }
-      }
-    }
-
-    return this.fallbackProvider.estimate(request, context);
   }
 }

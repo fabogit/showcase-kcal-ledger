@@ -13,6 +13,7 @@ export const SAVED_FOOD_ID_MAX = ENTRY_ID_MAX;
 
 export const DEFAULT_SERVING_AMOUNT_REQUIRED_ERROR =
   "Default serving amount is required when a serving label is set for g or ml foods.";
+export const SAVED_FOOD_DUPLICATE_NAME_ERROR = "A Saved Food with this name already exists.";
 
 export const SAVED_FOOD_FIELDS = [
   "name",

@@ -1501,4 +1501,32 @@ describe("DiaryView UI seam", () => {
     await user.click(await screen.findByRole("button", { name: /Confirm & Save \(2\)/i }));
     await waitFor(() => expect(onUnauthorized).toHaveBeenCalledTimes(2));
   });
+
+  it("surfaces Demo error.message for 503 missing_api_key without leaking Owner server copy", async () => {
+    const user = userEvent.setup();
+    const demoMessage =
+      "Live AI estimation in Demo Sandbox requires your own Gemini API key (coming soon).";
+    const repo = createStubRepository({
+      mode: "demo",
+      estimateMeal: vi
+        .fn<DataRepository["estimateMeal"]>()
+        .mockRejectedValueOnce(
+          new ApiError(demoMessage, 503, undefined, undefined, "missing_api_key"),
+        ),
+    });
+
+    render(<DiaryView repository={repo} />);
+    await screen.findByText("0 / 2000 kcal");
+
+    await user.type(
+      screen.getByLabelText("Quick log (text or keyboard dictation)"),
+      "sourdough toast with avocado",
+    );
+    await user.click(screen.getByRole("button", { name: "Estimate" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(demoMessage);
+    expect(alert).not.toHaveTextContent(/on this server/i);
+    expect(screen.getByRole("heading", { name: "Add manual meal" })).toBeInTheDocument();
+  });
 });

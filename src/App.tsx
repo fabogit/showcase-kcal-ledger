@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiRepository } from "./data/apiRepository.ts";
 import { fetchAuthStatus, loginOwner, logoutOwner } from "./data/authClient.ts";
+import { DemoRepository } from "./data/demoRepository.ts";
+import type { DataRepository } from "./data/repository.ts";
 import { DiaryView } from "./views/DiaryView.tsx";
 import { LoginView } from "./views/LoginView.tsx";
 import { SavedFoodsView } from "./views/SavedFoodsView.tsx";
 import { SettingsView } from "./views/SettingsView.tsx";
 
-type SessionState = "loading" | "login" | "owner";
+type SessionState = "loading" | "login" | "owner" | "demo";
 type TabKey = "diary" | "foods" | "settings";
 
 const TAB_TITLES: Record<TabKey, string> = {
@@ -38,6 +40,7 @@ function persistThemePreference(nextTheme: "light" | "dark"): void {
 }
 
 const SESSION_EXPIRED_NOTICE = "Your Owner session expired. Sign in again to continue.";
+const DEMO_RESET_NOTICE = "Demo Sandbox reset to sample data.";
 
 export function App() {
   const [sessionState, setSessionState] = useState<SessionState>("loading");
@@ -50,13 +53,21 @@ export function App() {
   const [theme, setTheme] = useState<"light" | "dark">(readInitialTheme);
   const [loggingOut, setLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState<string | null>(null);
-  const repository = useMemo(() => new ApiRepository(), []);
+  const [demoRepository, setDemoRepository] = useState<DemoRepository | null>(null);
+  const [demoSessionKey, setDemoSessionKey] = useState(0);
+  const [resetNotice, setResetNotice] = useState<string | null>(null);
+
+  const authCheckGenRef = useRef(0);
+  const ownerRepository = useMemo(() => new ApiRepository(), []);
+  const activeRepository: DataRepository =
+    sessionState === "demo" && demoRepository ? demoRepository : ownerRepository;
 
   useEffect(() => {
+    const gen = ++authCheckGenRef.current;
     let active = true;
     fetchAuthStatus()
       .then((status) => {
-        if (!active) {
+        if (!active || authCheckGenRef.current !== gen) {
           return;
         }
         setStatusError(null);
@@ -69,11 +80,12 @@ export function App() {
         }
       })
       .catch(() => {
-        if (active) {
-          setServerConfigured(true);
-          setStatusError("Unable to reach the server. Check your connection and retry.");
-          setSessionState("login");
+        if (!active || authCheckGenRef.current !== gen) {
+          return;
         }
+        setServerConfigured(true);
+        setStatusError("Unable to reach the server. Check your connection and retry.");
+        setSessionState("login");
       });
 
     return () => {
@@ -82,6 +94,7 @@ export function App() {
   }, [statusAttempt]);
 
   const handleRetryStatus = useCallback(() => {
+    authCheckGenRef.current += 1;
     setSessionState("loading");
     setStatusError(null);
     setSessionNotice(null);
@@ -90,14 +103,47 @@ export function App() {
 
   const handleLogin = useCallback(async (passphrase: string) => {
     await loginOwner(passphrase);
+    authCheckGenRef.current += 1;
+    setDemoRepository(null);
     setSessionNotice(null);
     setLogoutError(null);
+    setResetNotice(null);
     setPendingDiaryDate(undefined);
     setActiveTab("diary");
     setSessionState("owner");
   }, []);
 
+  const handleEnterDemo = useCallback(() => {
+    authCheckGenRef.current += 1;
+    setDemoRepository(new DemoRepository());
+    setDemoSessionKey((prev) => prev + 1);
+    setSessionNotice(null);
+    setLogoutError(null);
+    setResetNotice(null);
+    setPendingDiaryDate(undefined);
+    setActiveTab("diary");
+    setSessionState("demo");
+  }, []);
+
+  const handleResetDemo = useCallback(() => {
+    setDemoRepository(new DemoRepository());
+    setDemoSessionKey((prev) => prev + 1);
+    setLogoutError(null);
+    setPendingDiaryDate(undefined);
+    setResetNotice(DEMO_RESET_NOTICE);
+  }, []);
+
+  const handleExitDemo = useCallback(() => {
+    setDemoRepository(null);
+    setLogoutError(null);
+    setResetNotice(null);
+    setSessionNotice(null);
+    setPendingDiaryDate(undefined);
+    setSessionState("login");
+  }, []);
+
   const handleOpenDiaryDate = useCallback((targetDate: string) => {
+    setResetNotice(null);
     setPendingDiaryDate(targetDate);
     setActiveTab("diary");
   }, []);
@@ -106,10 +152,16 @@ export function App() {
     setPendingDiaryDate(undefined);
   }, []);
 
+  const handleSelectTab = useCallback((tab: TabKey) => {
+    setResetNotice(null);
+    setActiveTab(tab);
+  }, []);
+
   const handleUnauthorized = useCallback(() => {
     setServerConfigured(true);
     setStatusError(null);
     setLogoutError(null);
+    setResetNotice(null);
     setPendingDiaryDate(undefined);
     setSessionNotice(SESSION_EXPIRED_NOTICE);
     setSessionState("login");
@@ -124,6 +176,7 @@ export function App() {
     try {
       await logoutOwner();
       setSessionNotice(null);
+      setResetNotice(null);
       setPendingDiaryDate(undefined);
       setSessionState("login");
     } catch {
@@ -161,16 +214,23 @@ export function App() {
         sessionNotice={sessionNotice}
         onRetryStatus={handleRetryStatus}
         onLogin={handleLogin}
+        onEnterDemo={handleEnterDemo}
       />
     );
   }
+
+  const isDemo = sessionState === "demo";
+  const viewKey = isDemo ? `demo-${demoSessionKey}` : "owner";
+  const scopedOnUnauthorized = isDemo ? undefined : handleUnauthorized;
 
   return (
     <div className="app-shell">
       <header className="app-header">
         <div className="app-header-meta">
           <h1 className="app-title">Kcal Ledger</h1>
-          <span className="m3-chip">Owner</span>
+          <span className={isDemo ? "m3-chip m3-chip-warning" : "m3-chip"}>
+            {isDemo ? "Demo" : "Owner"}
+          </span>
         </div>
 
         <div className="app-header-actions">
@@ -182,18 +242,35 @@ export function App() {
           >
             {theme === "dark" ? "Light" : "Dark"}
           </button>
-          <button
-            type="button"
-            className="m3-btn-outlined"
-            disabled={loggingOut}
-            onClick={() => {
-              void handleLogout();
-            }}
-          >
-            {loggingOut ? "Logging out..." : "Log out"}
-          </button>
+          {isDemo ? null : (
+            <button
+              type="button"
+              className="m3-btn-outlined"
+              disabled={loggingOut}
+              onClick={() => {
+                void handleLogout();
+              }}
+            >
+              {loggingOut ? "Logging out..." : "Log out"}
+            </button>
+          )}
         </div>
       </header>
+
+      {isDemo ? (
+        <section className="demo-banner" aria-label="Demo Sandbox notice">
+          <p className="demo-banner-text">Demo Sandbox — Changes live in memory only</p>
+          <div className="demo-banner-actions">
+            <button type="button" className="m3-btn-outlined" onClick={handleResetDemo}>
+              Reset Demo
+            </button>
+            <button type="button" className="m3-btn-outlined" onClick={handleExitDemo}>
+              Exit Demo
+            </button>
+          </div>
+          {resetNotice ? <output className="demo-reset-notice">{resetNotice}</output> : null}
+        </section>
+      ) : null}
 
       <main className="app-main">
         {logoutError ? (
@@ -202,27 +279,29 @@ export function App() {
           </div>
         ) : null}
 
-        {activeTab === "diary" ? (
-          <DiaryView
-            repository={repository}
-            onUnauthorized={handleUnauthorized}
-            initialDate={pendingDiaryDate}
-            onConsumeInitialDate={handleConsumePendingDiaryDate}
-          />
-        ) : activeTab === "settings" ? (
-          <SettingsView
-            repository={repository}
-            loggingOut={loggingOut}
-            onLogout={handleLogout}
-            onUnauthorized={handleUnauthorized}
-          />
-        ) : (
-          <SavedFoodsView
-            repository={repository}
-            onUnauthorized={handleUnauthorized}
-            onOpenDiary={handleOpenDiaryDate}
-          />
-        )}
+        <div key={viewKey} className="stack-md">
+          {activeTab === "diary" ? (
+            <DiaryView
+              repository={activeRepository}
+              onUnauthorized={scopedOnUnauthorized}
+              initialDate={pendingDiaryDate}
+              onConsumeInitialDate={handleConsumePendingDiaryDate}
+            />
+          ) : activeTab === "settings" ? (
+            <SettingsView
+              repository={activeRepository}
+              loggingOut={isDemo ? false : loggingOut}
+              onLogout={isDemo ? handleExitDemo : handleLogout}
+              onUnauthorized={scopedOnUnauthorized}
+            />
+          ) : (
+            <SavedFoodsView
+              repository={activeRepository}
+              onUnauthorized={scopedOnUnauthorized}
+              onOpenDiary={handleOpenDiaryDate}
+            />
+          )}
+        </div>
       </main>
 
       <nav className="bottom-nav" aria-label="Primary navigation">
@@ -232,7 +311,7 @@ export function App() {
             type="button"
             className="bottom-nav-item"
             aria-current={activeTab === tab ? "page" : undefined}
-            onClick={() => setActiveTab(tab)}
+            onClick={() => handleSelectTab(tab)}
           >
             {TAB_TITLES[tab]}
           </button>

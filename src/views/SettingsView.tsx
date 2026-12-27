@@ -22,7 +22,7 @@ import { parseStrictInteger, parseStrictNumber } from "./numberParsing.ts";
 export interface SettingsViewProps {
   repository: DataRepository;
   loggingOut: boolean;
-  onLogout: () => Promise<void>;
+  onLogout: () => void | Promise<void>;
   onUnauthorized?: () => void;
 }
 
@@ -592,24 +592,49 @@ export function SettingsView({
       </section>
 
       <section className="m3-card stack-sm" aria-labelledby="settings-session-heading">
-        <h2 id="settings-session-heading" className="section-title">
-          Owner Session
-        </h2>
-        <p className="muted-text">
-          Clears the Owner session cookie on this device and returns to the unlock screen.
-        </p>
-        <div>
-          <button
-            type="button"
-            className="m3-btn-outlined"
-            disabled={loggingOut}
-            onClick={() => {
-              void onLogout();
-            }}
-          >
-            {loggingOut ? "Logging out..." : "Log out of Owner session"}
-          </button>
-        </div>
+        {repository.mode === "demo" ? (
+          <>
+            <h2 id="settings-session-heading" className="section-title">
+              Demo Sandbox
+            </h2>
+            <p className="muted-text">
+              Leaves the in-memory Demo Sandbox and returns to the unlock screen. No Owner session
+              cookies are touched.
+            </p>
+            <div>
+              <button
+                type="button"
+                className="m3-btn-outlined"
+                onClick={() => {
+                  void onLogout();
+                }}
+              >
+                Exit Demo
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <h2 id="settings-session-heading" className="section-title">
+              Owner Session
+            </h2>
+            <p className="muted-text">
+              Clears the Owner session cookie on this device and returns to the unlock screen.
+            </p>
+            <div>
+              <button
+                type="button"
+                className="m3-btn-outlined"
+                disabled={loggingOut}
+                onClick={() => {
+                  void onLogout();
+                }}
+              >
+                {loggingOut ? "Logging out..." : "Log out of Owner session"}
+              </button>
+            </div>
+          </>
+        )}
       </section>
     </div>
   );

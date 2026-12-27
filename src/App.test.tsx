@@ -528,4 +528,119 @@ describe("App authentication and shell seam", () => {
     expect(await screen.findByLabelText("Diary date")).toHaveValue("2026-12-20");
     expect(requestedDiaryDates).toEqual(["today", "2026-12-18", "today"]);
   });
+
+  it("runs full interactive Demo Sandbox across all tabs, Reset Demo (preserving tab & focus + polite status), and Exit Demo with zero /api/* fetch and zero Storage writes", async () => {
+    const user = userEvent.setup();
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(jsonResponse({ authenticated: false, mode: null, configured: false }));
+
+    const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
+    const removeItemSpy = vi.spyOn(Storage.prototype, "removeItem");
+    const clearSpy = vi.spyOn(Storage.prototype, "clear");
+
+    render(<App />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("OWNER_PASSPHRASE_HASH");
+    expect(screen.getByRole("button", { name: "Unlock ledger" })).toBeDisabled();
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    // Clear spies right before entering Demo Sandbox to prove zero Demo network/storage activity.
+    fetchSpy.mockClear();
+    setItemSpy.mockClear();
+    removeItemSpy.mockClear();
+    clearSpy.mockClear();
+
+    await user.click(screen.getByRole("button", { name: "Enter Demo Sandbox" }));
+
+    // Persistent Demo banner, Demo chip, no duplicate header Log out button (7A-a).
+    const banner = await screen.findByRole("region", { name: "Demo Sandbox notice" });
+    expect(banner).toHaveTextContent("Demo Sandbox — Changes live in memory only");
+    expect(screen.getByText("Demo", { selector: ".m3-chip" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Log out" })).not.toBeInTheDocument();
+
+    // Seeded Diary loads with deterministic totals (today: 195 + 560 + 120 + 200 = 1075 kcal, 750 ml).
+    expect(await screen.findByText("1075 / 2200 kcal")).toBeInTheDocument();
+    expect(screen.getByText("750 / 2500 ml")).toBeInTheDocument();
+
+    // Quick-add hydration updates summary immediately in RAM.
+    await user.click(screen.getByRole("button", { name: "+250 ml" }));
+    expect(await screen.findByText("1000 / 2500 ml")).toBeInTheDocument();
+
+    // Local Hybrid estimation matches Saved Food without network call + Preview & Confirm.
+    await user.type(
+      screen.getByLabelText("Quick log (text or keyboard dictation)"),
+      "100g grilled chicken breast",
+    );
+    await user.click(screen.getByRole("button", { name: "Estimate" }));
+    expect(await screen.findByText("Saved Food match")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Confirm & Save \(1\)/i }));
+    expect(await screen.findByText("1240 / 2200 kcal")).toBeInTheDocument();
+
+    // Switch to Saved Foods and create a new template.
+    await user.click(screen.getByRole("button", { name: "Saved Foods" }));
+    expect(await screen.findByText("Rolled Oats")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "+ New Saved Food" }));
+    await user.type(screen.getByLabelText("Food name"), "Greek Yogurt");
+    await user.type(screen.getByLabelText("Calories (kcal)"), "90");
+    await user.type(screen.getByLabelText("Protein (g)"), "10");
+    await user.type(screen.getByLabelText("Carbs (g)"), "4");
+    await user.type(screen.getByLabelText("Fat (g)"), "3.5");
+    await user.click(screen.getByRole("button", { name: "Save food" }));
+    expect(await screen.findByText("Greek Yogurt")).toBeInTheDocument();
+
+    // Switch to Settings, verify Demo Sandbox card, update Daily calories target.
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    expect(await screen.findByRole("heading", { name: "Demo Sandbox" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Owner Session" })).not.toBeInTheDocument();
+    const kcalInput = screen.getByLabelText("Daily calories (kcal)");
+    await user.clear(kcalInput);
+    await user.type(kcalInput, "2600");
+    await user.click(screen.getByRole("button", { name: "Save targets" }));
+    expect(await screen.findByText("Daily targets saved.")).toBeInTheDocument();
+
+    // Reset Demo preserves activeTab (Settings), preserves focus on Reset Demo button,
+    // announces polite reset status, and restores original fixtures (2200 kcal).
+    const resetButton = screen.getByRole("button", { name: "Reset Demo" });
+    await user.click(resetButton);
+    expect(resetButton).toHaveFocus();
+    expect(screen.getByRole("status")).toHaveTextContent("Demo Sandbox reset to sample data.");
+    expect(await screen.findByLabelText("Daily calories (kcal)")).toHaveValue("2200");
+
+    // Switching tabs clears the polite reset notice; Diary shows original seeded totals.
+    await user.click(screen.getByRole("button", { name: "Diary" }));
+    expect(screen.queryByText("Demo Sandbox reset to sample data.")).not.toBeInTheDocument();
+    expect(await screen.findByText("1075 / 2200 kcal")).toBeInTheDocument();
+    expect(screen.getByText("750 / 2500 ml")).toBeInTheDocument();
+
+    // Exit Demo returns cleanly to LoginView without calling /api/auth/logout.
+    await user.click(screen.getByRole("button", { name: "Exit Demo" }));
+    expect(await screen.findByRole("button", { name: "Enter Demo Sandbox" })).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("OWNER_PASSPHRASE_HASH");
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(setItemSpy).not.toHaveBeenCalled();
+    expect(removeItemSpy).not.toHaveBeenCalled();
+    expect(clearSpy).not.toHaveBeenCalled();
+  });
+
+  it("allows entering Demo Sandbox when /api/auth/me fails and exits back to the connection error state", async () => {
+    const user = userEvent.setup();
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockRejectedValueOnce(new TypeError("NetworkError"));
+
+    render(<App />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Unable to reach the server/i);
+    expect(screen.getByRole("button", { name: "Unlock ledger" })).toBeDisabled();
+
+    fetchSpy.mockClear();
+    await user.click(screen.getByRole("button", { name: "Enter Demo Sandbox" }));
+    expect(await screen.findByText("1075 / 2200 kcal")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Exit Demo" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Unable to reach the server/i);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
 });
