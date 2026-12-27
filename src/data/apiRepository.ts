@@ -9,6 +9,11 @@ import {
   type UpdateMealRequest,
 } from "../../shared/diary.ts";
 import {
+  EstimationResponseSchema,
+  type EstimateMealRequest,
+  type EstimationResponse,
+} from "../../shared/estimation.ts";
+import {
   DeleteHydrationResponseSchema,
   HydrationEntrySchema,
   type CreateHydrationRequest,
@@ -222,5 +227,22 @@ export class ApiRepository implements DataRepository {
       throw await parseErrorResponse(response);
     }
     await parseValidatedJson(response, DeleteSavedFoodResponseSchema, "delete saved food");
+  }
+
+  async estimateMeal(
+    input: EstimateMealRequest,
+    signal?: AbortSignal,
+  ): Promise<EstimationResponse> {
+    const response = await fetch("/api/estimate", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+      ...(signal ? { signal } : {}),
+    });
+    if (!response.ok) {
+      throw await parseErrorResponse(response);
+    }
+    return parseValidatedJson(response, EstimationResponseSchema, "estimation");
   }
 }

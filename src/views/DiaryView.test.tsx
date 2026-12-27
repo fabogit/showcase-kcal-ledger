@@ -125,6 +125,7 @@ function createStubRepository(overrides: Partial<DataRepository> = {}): DataRepo
     })),
     updateSavedFood: vi.fn<DataRepository["updateSavedFood"]>(),
     deleteSavedFood: vi.fn<DataRepository["deleteSavedFood"]>(),
+    estimateMeal: vi.fn<DataRepository["estimateMeal"]>(),
     ...overrides,
   };
 }
@@ -1122,6 +1123,315 @@ describe("DiaryView UI seam", () => {
     expect(screen.getByLabelText("Reference amount")).toHaveValue("110");
     expect(screen.getByLabelText("Reference unit")).toHaveValue("g");
     await user.click(screen.getByRole("button", { name: "Save to library" }));
+    await waitFor(() => expect(onUnauthorized).toHaveBeenCalledTimes(1));
+  });
+
+  it("opens MealForm directly without calling estimateMeal in manual mode (Amendment #6)", async () => {
+    const user = userEvent.setup();
+    const estimateMeal = vi.fn<DataRepository["estimateMeal"]>();
+    const repo = createStubRepository({
+      getDailySnapshot: vi.fn<DataRepository["getDailySnapshot"]>(async () =>
+        makeSnapshot("2026-06-15", [], { defaultEstimationMode: "manual" }),
+      ),
+      estimateMeal,
+    });
+
+    render(<DiaryView repository={repo} />);
+    const input = await screen.findByLabelText(/Quick log \(text/i);
+    await user.type(input, "Homemade soup");
+    await user.click(screen.getByRole("button", { name: "Add manually" }));
+
+    expect(estimateMeal).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Meal name")).toHaveValue("Homemade soup");
+  });
+
+  it("supports Preview & Confirm editing, live 4-4-9 warning, exclusion, and persisting meals + hydration", async () => {
+    const user = userEvent.setup();
+    const createMeal = vi.fn<DataRepository["createMeal"]>(async (input) =>
+      makeMeal({
+        id: `meal-${input.name}`,
+        clientRequestId: input.clientRequestId,
+        entryDate: input.entryDate,
+        mealSlot: input.mealSlot ?? null,
+        name: input.name,
+        kcal: input.kcal,
+        proteinG: input.proteinG,
+        carbsG: input.carbsG,
+        fatG: input.fatG,
+        source: input.source ?? "estimated",
+        assumption: input.assumption ?? null,
+        rawInput: input.rawInput ?? null,
+        savedFoodId: input.savedFoodId ?? null,
+        loggedAmount: input.loggedAmount ?? null,
+        loggedUnit: input.loggedUnit ?? null,
+      }),
+    );
+    const createHydration = vi.fn<DataRepository["createHydration"]>(async (input) =>
+      makeHydration({
+        id: "hyd-est-1",
+        clientRequestId: input.clientRequestId,
+        entryDate: input.entryDate,
+        amountMl: input.amountMl,
+        source: input.source ?? "estimated",
+      }),
+    );
+    const estimateMeal = vi.fn<DataRepository["estimateMeal"]>(async () => ({
+      items: [
+        {
+          name: "Rolled Oats",
+          kcal: 389,
+          proteinG: 16.9,
+          carbsG: 66.3,
+          fatG: 6.9,
+          source: "saved_food" as const,
+          mealSlot: "breakfast" as const,
+          confidence: "high" as const,
+          assumption: "100 g dry oats",
+          savedFoodId: "sf-oats",
+          loggedAmount: 100,
+          loggedUnit: "g" as const,
+          macroConsistency: {
+            expectedKcal: 395,
+            deltaKcal: 6,
+            discrepancyRatio: 0.015,
+            hasWarning: false,
+          },
+        },
+        {
+          name: "Skipped Cookie",
+          kcal: 200,
+          proteinG: 2,
+          carbsG: 25,
+          fatG: 10,
+          source: "estimated" as const,
+          mealSlot: "snack" as const,
+          confidence: "low" as const,
+          assumption: "Small cookie",
+          savedFoodId: null,
+          loggedAmount: null,
+          loggedUnit: null,
+          macroConsistency: {
+            expectedKcal: 198,
+            deltaKcal: 2,
+            discrepancyRatio: 0.01,
+            hasWarning: false,
+          },
+        },
+      ],
+      waterMl: 400,
+      providerId: "gemini",
+      inferredMealSlot: "breakfast" as const,
+      rawInput: "oats, cookie, and 400ml water",
+      fallbackSuggested: false,
+    }));
+
+    const repo = createStubRepository({ estimateMeal, createMeal, createHydration });
+    render(<DiaryView repository={repo} />);
+
+    const input = await screen.findByLabelText(/Quick log \(text/i);
+    await user.type(input, "oats, cookie, and 400ml water");
+    await user.click(screen.getByRole("button", { name: "Estimate" }));
+
+    const preview = await screen.findByRole("form", { name: /Estimation preview and confirm/i });
+    expect(createMeal).not.toHaveBeenCalled();
+    expect(createHydration).not.toHaveBeenCalled();
+
+    // Exclude item 2
+    await user.click(within(preview).getByLabelText("Include item 2"));
+
+    // Edit item 1 kcal to trigger live 4-4-9 warning while keeping source="saved_food" (D7-a)
+    const kcalInputs = within(preview).getAllByLabelText("Calories (kcal)");
+    await user.clear(kcalInputs[0]!);
+    await user.type(kcalInputs[0]!, "700");
+    expect(await within(preview).findByText(/Macro Consistency Warning/i)).toBeInTheDocument();
+
+    // Confirm & Save persists only included item + estimated hydration
+    await user.click(within(preview).getByRole("button", { name: /Confirm & Save \(2\)/i }));
+    await waitFor(() => expect(createMeal).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(createHydration).toHaveBeenCalledTimes(1));
+
+    expect(createMeal.mock.calls[0]?.[0]).toMatchObject({
+      name: "Rolled Oats",
+      kcal: 700,
+      source: "saved_food",
+      savedFoodId: "sf-oats",
+      loggedAmount: 100,
+      loggedUnit: "g",
+      rawInput: "oats, cookie, and 400ml water",
+    });
+    expect(createHydration.mock.calls[0]?.[0]).toMatchObject({
+      amountMl: 400,
+      source: "estimated",
+    });
+  });
+
+  it("shows explicit empty notice with one-click Add manually when estimation extracts nothing (Amendment #4)", async () => {
+    const user = userEvent.setup();
+    const estimateMeal = vi.fn<DataRepository["estimateMeal"]>(async () => ({
+      items: [],
+      waterMl: 0,
+      providerId: "gemini",
+      inferredMealSlot: null,
+      rawInput: "just vibes",
+      fallbackSuggested: false,
+    }));
+    const repo = createStubRepository({ estimateMeal });
+    render(<DiaryView repository={repo} />);
+
+    await user.type(await screen.findByLabelText(/Quick log \(text/i), "just vibes");
+    await user.click(screen.getByRole("button", { name: "Estimate" }));
+
+    expect(
+      await screen.findByText(/No meal or hydration items could be extracted/i),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Add manually" }));
+    expect(screen.getByLabelText("Meal name")).toHaveValue("just vibes");
+  });
+
+  it("falls back to manual form preserving >200 char raw text on 429 error (D8-a)", async () => {
+    const user = userEvent.setup();
+    const longPrompt = "A".repeat(250);
+    const estimateMeal = vi.fn<DataRepository["estimateMeal"]>(async () => {
+      throw new ApiError("Quota exceeded", 429, 30, undefined, "rate_limited");
+    });
+    const repo = createStubRepository({ estimateMeal });
+    render(<DiaryView repository={repo} />);
+
+    const quickInput = await screen.findByLabelText(/Quick log \(text/i);
+    fireEvent.change(quickInput, { target: { value: longPrompt } });
+    await user.click(screen.getByRole("button", { name: "Estimate" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Retry in 30s/i);
+    expect(screen.getByLabelText(/Quick log \(text/i)).toHaveValue(longPrompt);
+    expect(screen.getByLabelText("Meal name")).toHaveValue(longPrompt.slice(0, 200));
+    expect(screen.getByLabelText(/Note \/ assumption/i)).toHaveValue(longPrompt);
+  });
+
+  it("handles partial failure retry with stable clientRequestId and inline unlink for deleted Saved Food (Amendment #5)", async () => {
+    const user = userEvent.setup();
+    const createMeal = vi
+      .fn<DataRepository["createMeal"]>()
+      // First Confirm: item 1 succeeds, item 2 fails with 400 savedFoodId
+      .mockResolvedValueOnce(
+        makeMeal({ id: "m-ok", name: "Item One", kcal: 200, source: "estimated" }),
+      )
+      .mockRejectedValueOnce(
+        new ApiError("Selected Saved Food no longer exists.", 400, undefined, {
+          savedFoodId: "Selected Saved Food no longer exists.",
+        }),
+      )
+      // Inline unlink retry: transient 503 first, then 200 OK with identical clientRequestId
+      .mockRejectedValueOnce(new ApiError("Temporary failure", 503))
+      .mockResolvedValueOnce(
+        makeMeal({ id: "m-unlinked", name: "Deleted Template", kcal: 300, source: "estimated" }),
+      );
+
+    const estimateMeal = vi.fn<DataRepository["estimateMeal"]>(async () => ({
+      items: [
+        {
+          name: "Item One",
+          kcal: 200,
+          proteinG: 10,
+          carbsG: 20,
+          fatG: 8,
+          source: "estimated" as const,
+          mealSlot: "lunch" as const,
+          confidence: "high" as const,
+          assumption: null,
+          savedFoodId: null,
+          loggedAmount: null,
+          loggedUnit: null,
+          macroConsistency: {
+            expectedKcal: 192,
+            deltaKcal: 8,
+            discrepancyRatio: 0.04,
+            hasWarning: false,
+          },
+        },
+        {
+          name: "Deleted Template",
+          kcal: 300,
+          proteinG: 20,
+          carbsG: 30,
+          fatG: 10,
+          source: "saved_food" as const,
+          mealSlot: "lunch" as const,
+          confidence: "high" as const,
+          assumption: "1 serving",
+          savedFoodId: "sf-gone",
+          loggedAmount: 1,
+          loggedUnit: "serving" as const,
+          macroConsistency: {
+            expectedKcal: 290,
+            deltaKcal: 10,
+            discrepancyRatio: 0.03,
+            hasWarning: false,
+          },
+        },
+      ],
+      waterMl: 0,
+      providerId: "gemini",
+      inferredMealSlot: "lunch" as const,
+      rawInput: "item one and deleted template",
+      fallbackSuggested: false,
+    }));
+
+    const repo = createStubRepository({ estimateMeal, createMeal });
+    render(<DiaryView repository={repo} />);
+
+    await user.type(
+      await screen.findByLabelText(/Quick log \(text/i),
+      "item one and deleted template",
+    );
+    await user.click(screen.getByRole("button", { name: "Estimate" }));
+    await user.click(await screen.findByRole("button", { name: /Confirm & Save \(2\)/i }));
+
+    // Item One saved; Deleted Template shows inline unlink button
+    expect(
+      await screen.findByRole("button", { name: /Unlink & retry as estimated/i }),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Unlink & retry as estimated/i }));
+
+    // Wait for transient 503 failure, then retry with the EXACT same clientRequestId
+    await waitFor(() => expect(createMeal).toHaveBeenCalledTimes(3));
+    const unlinkedKey = createMeal.mock.calls[2]?.[0].clientRequestId;
+    expect(createMeal.mock.calls[2]?.[0]).toMatchObject({
+      source: "estimated",
+      savedFoodId: null,
+      loggedAmount: null,
+      loggedUnit: null,
+    });
+
+    await user.click(screen.getByRole("button", { name: /Confirm & Save \(1\)/i }));
+    await waitFor(() => expect(createMeal).toHaveBeenCalledTimes(4));
+    expect(createMeal.mock.calls[3]?.[0].clientRequestId).toBe(unlinkedKey);
+  });
+
+  it("clears preview and aborts in-flight estimate on Diary Day switch, and forwards 401 (Amendment #5)", async () => {
+    const user = userEvent.setup();
+    const onUnauthorized = vi.fn<() => void>();
+    let capturedSignal: AbortSignal | undefined;
+    const estimateMeal = vi
+      .fn<DataRepository["estimateMeal"]>()
+      .mockImplementationOnce(async (_input, signal) => {
+        capturedSignal = signal;
+        return new Promise(() => undefined);
+      })
+      .mockRejectedValueOnce(new ApiError("Unauthorized", 401));
+
+    const repo = createStubRepository({ estimateMeal });
+    render(<DiaryView repository={repo} onUnauthorized={onUnauthorized} />);
+
+    await user.type(await screen.findByLabelText(/Quick log \(text/i), "toast");
+    await user.click(screen.getByRole("button", { name: "Estimate" }));
+    await waitFor(() => expect(capturedSignal).toBeDefined());
+
+    // Switch day -> aborts in-flight estimate
+    await user.click(screen.getByRole("button", { name: "Previous day" }));
+    expect(capturedSignal?.aborted).toBe(true);
+
+    // Next estimate returns 401 -> forwards to onUnauthorized()
+    await user.click(await screen.findByRole("button", { name: "Estimate" }));
     await waitFor(() => expect(onUnauthorized).toHaveBeenCalledTimes(1));
   });
 });

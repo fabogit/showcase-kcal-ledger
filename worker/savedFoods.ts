@@ -98,23 +98,15 @@ export function parseSavedFoodListItemRow(row: Record<string, unknown>): SavedFo
   return parsed.data;
 }
 
-/**
- * Lists Saved Foods with optional diacritic-insensitive literal substring search,
- * ordered by usage frequency, recency (never-used last), updatedAt, normalizedName, and id.
- * Runs as a standalone Drizzle query (never inside db.batch()) per ADR-0005.
- */
-export async function listSavedFoods(
+async function querySavedFoodsWithUsage(
   db: D1Database,
-  rawQuery?: string,
+  options: { likePattern: string | null; limit?: number },
 ): Promise<SavedFoodListItem[]> {
-  const normalizedQuery = rawQuery !== undefined ? normalizeSavedFoodName(rawQuery) : "";
-  const likePattern = normalizedQuery.length > 0 ? `%${escapeLikePattern(normalizedQuery)}%` : null;
-
   const drizzleDb = createDb(db);
   const usageCountExpr = sql<number>`COUNT(${mealEntries.savedFoodId})`.as("usage_count");
   const lastUsedAtExpr = sql<string | null>`MAX(${mealEntries.loggedAt})`.as("last_used_at");
 
-  const rows = await drizzleDb
+  const baseQuery = drizzleDb
     .select({
       ...getTableColumns(savedFoods),
       usageCount: usageCountExpr,
@@ -123,8 +115,8 @@ export async function listSavedFoods(
     .from(savedFoods)
     .leftJoin(mealEntries, eq(mealEntries.savedFoodId, savedFoods.id))
     .where(
-      likePattern !== null
-        ? sql`${savedFoods.normalizedName} LIKE ${likePattern} ESCAPE '\\'`
+      options.likePattern !== null
+        ? sql`${savedFoods.normalizedName} LIKE ${options.likePattern} ESCAPE '\\'`
         : undefined,
     )
     .groupBy(savedFoods.id)
@@ -137,7 +129,54 @@ export async function listSavedFoods(
       asc(savedFoods.id),
     );
 
+  const rows = options.limit !== undefined ? await baseQuery.limit(options.limit) : await baseQuery;
   return rows.map((row) => parseSavedFoodListItemRow(row));
+}
+
+/**
+ * Lists Saved Foods with optional diacritic-insensitive literal substring search,
+ * ordered by usage frequency, recency (never-used last), updatedAt, normalizedName, and id.
+ * Runs as a standalone Drizzle query (never inside db.batch()) per ADR-0005.
+ */
+export async function listSavedFoods(
+  db: D1Database,
+  rawQuery?: string,
+): Promise<SavedFoodListItem[]> {
+  const normalizedQuery = rawQuery !== undefined ? normalizeSavedFoodName(rawQuery) : "";
+  const likePattern = normalizedQuery.length > 0 ? `%${escapeLikePattern(normalizedQuery)}%` : null;
+  return querySavedFoodsWithUsage(db, { likePattern });
+}
+
+/**
+ * Returns up to `limit` top Saved Foods ordered by usage frequency and recency
+ * for bounded Gemini grounding context (reusing the shared list query).
+ */
+export async function listTopSavedFoods(
+  db: D1Database,
+  limit: number,
+): Promise<SavedFoodListItem[]> {
+  if (!Number.isInteger(limit) || limit <= 0) {
+    return [];
+  }
+  return querySavedFoodsWithUsage(db, { likePattern: null, limit });
+}
+
+/**
+ * Looks up a single Saved Food by exact normalized_name using the UNIQUE index.
+ */
+export async function findSavedFoodByNormalizedName(
+  db: D1Database,
+  normalizedName: string,
+): Promise<SavedFood | null> {
+  if (!normalizedName) {
+    return null;
+  }
+  const row = await createDb(db)
+    .select()
+    .from(savedFoods)
+    .where(eq(savedFoods.normalizedName, normalizedName))
+    .get();
+  return row ? parseSavedFoodRow(row) : null;
 }
 
 export type CreateSavedFoodResult = { food: SavedFood } | { conflict: true };

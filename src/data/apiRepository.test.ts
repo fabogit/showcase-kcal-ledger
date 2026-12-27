@@ -565,4 +565,78 @@ describe("ApiError and ApiRepository seam", () => {
       status: 404,
     });
   });
+
+  it("posts meal estimation requests with AbortSignal, validates response schema, and preserves error code and Retry-After", async () => {
+    const estimatePayload = {
+      items: [
+        {
+          name: "Greek Yogurt",
+          kcal: 150,
+          proteinG: 15,
+          carbsG: 8,
+          fatG: 6,
+          source: "estimated" as const,
+          mealSlot: "breakfast" as const,
+          confidence: "high" as const,
+          assumption: "Plain bowl",
+          savedFoodId: null,
+          loggedAmount: null,
+          loggedUnit: null,
+          macroConsistency: {
+            expectedKcal: 146,
+            deltaKcal: 4,
+            discrepancyRatio: 0.0266,
+            hasWarning: false,
+          },
+        },
+      ],
+      waterMl: 250,
+      providerId: "gemini",
+      inferredMealSlot: "breakfast" as const,
+      rawInput: "greek yogurt and water",
+      fallbackSuggested: false,
+    };
+
+    const controller = new AbortController();
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(jsonResponse(estimatePayload, 200))
+      .mockResolvedValueOnce(
+        jsonResponse(
+          { error: "Quota exceeded.", code: "rate_limited", retryAfterSeconds: 20 },
+          429,
+          { "Retry-After": "20" },
+        ),
+      )
+      .mockResolvedValueOnce(jsonResponse({ items: "bad" }, 200));
+
+    const repository = new ApiRepository();
+    const result = await repository.estimateMeal(
+      { text: "greek yogurt and water", mode: "hybrid", entryDate: "2026-12-27" },
+      controller.signal,
+    );
+    expect(result).toEqual(estimatePayload);
+    expect(fetchSpy).toHaveBeenNthCalledWith(1, "/api/estimate", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        text: "greek yogurt and water",
+        mode: "hybrid",
+        entryDate: "2026-12-27",
+      }),
+      signal: controller.signal,
+    });
+
+    await expect(repository.estimateMeal({ text: "oats", mode: "ai_only" })).rejects.toMatchObject({
+      name: "ApiError",
+      status: 429,
+      retryAfterSeconds: 20,
+      code: "rate_limited",
+    });
+
+    await expect(repository.estimateMeal({ text: "oats", mode: "ai_only" })).rejects.toBeInstanceOf(
+      ApiError,
+    );
+  });
 });

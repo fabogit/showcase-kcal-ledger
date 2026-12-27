@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   CreateMealRequestSchema,
+  MEAL_ASSUMPTION_MAX,
   MEAL_FIELDS,
+  MEAL_NAME_MAX,
+  MEAL_RAW_INPUT_MAX,
   UpdateMealRequestSchema,
   compareMealEntries,
   extractMealFieldErrors,
@@ -14,7 +17,13 @@ import {
   type MealSlot,
   type MealSource,
 } from "../../shared/diary.ts";
-import { compareHydrationEntries, type HydrationEntry } from "../../shared/hydration.ts";
+import {
+  CreateHydrationRequestSchema,
+  compareHydrationEntries,
+  normalizeCreateHydrationPayload,
+  type HydrationEntry,
+} from "../../shared/hydration.ts";
+import type { EstimationMode } from "../../shared/settings.ts";
 import {
   checkMacroCalorieConsistency,
   computeDailySummary,
@@ -33,10 +42,17 @@ import {
 import { ApiError } from "../data/apiError.ts";
 import type { DataRepository } from "../data/repository.ts";
 import {
+  EstimationPreview,
+  type DraftHydrationItem,
+  type DraftMealItem,
+  type EstimationPreviewState,
+} from "./EstimationPreview.tsx";
+import {
   HydrationCard,
   type FailedQuickAddState,
   type PendingQuickAddState,
 } from "./HydrationCard.tsx";
+import { parseStrictInteger } from "./numberParsing.ts";
 import {
   MealForm,
   createEmptyMealForm,
@@ -233,6 +249,16 @@ export function DiaryView({
   const activeQuickAddTokenRef = useRef<number | null>(null);
   const quickAddSeqRef = useRef(0);
 
+  const [quickLogText, setQuickLogText] = useState("");
+  const [quickLogMode, setQuickLogMode] = useState<EstimationMode>("hybrid");
+  const modeInitializedRef = useRef(false);
+  const [estimating, setEstimating] = useState(false);
+  const [estimateError, setEstimateError] = useState<string | null>(null);
+  const [estimateEmptyNotice, setEstimateEmptyNotice] = useState(false);
+  const [estimationPreview, setEstimationPreview] = useState<EstimationPreviewState | null>(null);
+  const estimateAbortRef = useRef<AbortController | null>(null);
+  const estimateSeqRef = useRef(0);
+
   const requestSeqRef = useRef(0);
   const mountedRef = useRef(true);
 
@@ -240,6 +266,7 @@ export function DiaryView({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      estimateAbortRef.current?.abort();
     };
   }, []);
 
@@ -263,6 +290,10 @@ export function DiaryView({
           return;
         }
         setSnapshot(loaded);
+        if (!modeInitializedRef.current) {
+          modeInitializedRef.current = true;
+          setQuickLogMode(loaded.settings.defaultEstimationMode);
+        }
         setActiveTimeZone(loaded.settings.timezone);
         setTodayInOwnerTz(getLocalDateString(new Date(), loaded.settings.timezone));
         setLoadError(null);
@@ -306,6 +337,13 @@ export function DiaryView({
     setSaveFoodError(null);
     setSaveFoodSubmitting(false);
     setFailedQuickAdd(null);
+    estimateAbortRef.current?.abort();
+    estimateAbortRef.current = null;
+    estimateSeqRef.current += 1;
+    setEstimating(false);
+    setEstimateError(null);
+    setEstimateEmptyNotice(false);
+    setEstimationPreview(null);
     if (addOpen) {
       setAddOpen(false);
       pendingClientRequestIdRef.current = null;
@@ -899,6 +937,497 @@ export function DiaryView({
     }
   }
 
+  function openManualFormWithRawText(rawText: string) {
+    if (!snapshot) {
+      return;
+    }
+    const trimmed = rawText.trim();
+    const defaultSlot = getDefaultMealSlotForTime(new Date(), snapshot.settings.timezone);
+    pendingClientRequestIdRef.current = crypto.randomUUID();
+    setAddValues({
+      ...createEmptyMealForm(snapshot.date, defaultSlot),
+      name: trimmed.slice(0, MEAL_NAME_MAX),
+      assumption: trimmed.length > MEAL_NAME_MAX ? trimmed.slice(0, MEAL_ASSUMPTION_MAX) : "",
+    });
+    setAddFieldErrors({});
+    setAddError(null);
+    setAddCanRetry(false);
+    setAddOpen(true);
+  }
+
+  function formatEstimateErrorMessage(error: unknown): string {
+    if (error instanceof ApiError) {
+      if (error.status === 429) {
+        return error.retryAfterSeconds !== undefined
+          ? `AI estimation quota exceeded. Retry in ${error.retryAfterSeconds}s or add your meal manually below.`
+          : "AI estimation quota exceeded. Try again shortly or add your meal manually below.";
+      }
+      if (error.status === 503 && error.code === "missing_api_key") {
+        return "AI estimation is not configured on this server. Add your meal manually below.";
+      }
+      if (error.status === 504) {
+        return "AI estimation timed out. Try again or add your meal manually below.";
+      }
+      if (error.status === 502) {
+        return "AI estimation returned an unusable response. Try again or add your meal manually below.";
+      }
+      if (error.status === 400) {
+        return error.message;
+      }
+    }
+    return "Unable to estimate meal right now. Add your meal manually below.";
+  }
+
+  async function handleQuickLogSubmit(): Promise<void> {
+    if (!snapshot || estimating) {
+      return;
+    }
+
+    // Amendment #6: manual mode opens MealForm directly with zero network call.
+    if (quickLogMode === "manual") {
+      setEstimateError(null);
+      setEstimateEmptyNotice(false);
+      setEstimationPreview(null);
+      openManualFormWithRawText(quickLogText);
+      return;
+    }
+
+    const trimmed = quickLogText.trim();
+    if (!trimmed) {
+      setEstimateError("Describe what you ate or drank before estimating.");
+      setEstimateEmptyNotice(false);
+      return;
+    }
+
+    estimateAbortRef.current?.abort();
+    const controller = new AbortController();
+    estimateAbortRef.current = controller;
+    const seq = estimateSeqRef.current + 1;
+    estimateSeqRef.current = seq;
+    const originNavSeq = requestSeqRef.current;
+
+    setEstimateError(null);
+    setEstimateEmptyNotice(false);
+    setEstimationPreview(null);
+    setStatusBanner(null);
+    setEstimating(true);
+
+    try {
+      const response = await repository.estimateMeal(
+        { text: trimmed, mode: quickLogMode, entryDate: snapshot.date },
+        controller.signal,
+      );
+      if (
+        !mountedRef.current ||
+        estimateSeqRef.current !== seq ||
+        requestSeqRef.current !== originNavSeq
+      ) {
+        return;
+      }
+
+      if (response.fallbackSuggested) {
+        openManualFormWithRawText(trimmed);
+        return;
+      }
+
+      // Amendment #4: explicit notice + one-click Add manually when extraction returns empty.
+      if (response.items.length === 0 && response.waterMl === 0) {
+        setEstimateEmptyNotice(true);
+        return;
+      }
+
+      const fallbackSlot =
+        response.inferredMealSlot ??
+        getDefaultMealSlotForTime(new Date(), snapshot.settings.timezone);
+      const draftItems: DraftMealItem[] = response.items.map((item) => ({
+        key: crypto.randomUUID(),
+        clientRequestId: crypto.randomUUID(),
+        included: true,
+        name: item.name,
+        mealSlot: item.mealSlot ?? fallbackSlot,
+        kcal: String(item.kcal),
+        proteinG: String(item.proteinG),
+        carbsG: String(item.carbsG),
+        fatG: String(item.fatG),
+        assumption: item.assumption ?? "",
+        source: item.source,
+        confidence: item.confidence,
+        savedFoodId: item.savedFoodId,
+        loggedAmount: item.loggedAmount,
+        loggedUnit: item.loggedUnit,
+        fieldErrors: {},
+        error: null,
+        savedFoodMissing: false,
+      }));
+      const hydrationDraft: DraftHydrationItem | null =
+        response.waterMl > 0
+          ? {
+              clientRequestId: crypto.randomUUID(),
+              included: true,
+              amountMl: String(response.waterMl),
+              error: null,
+            }
+          : null;
+
+      setAddOpen(false);
+      setEstimationPreview({
+        providerId: response.providerId,
+        rawInput: response.rawInput,
+        items: draftItems,
+        hydration: hydrationDraft,
+        confirming: false,
+        summaryError: null,
+      });
+    } catch (error: unknown) {
+      if (controller.signal.aborted) {
+        return;
+      }
+      if (
+        !mountedRef.current ||
+        estimateSeqRef.current !== seq ||
+        requestSeqRef.current !== originNavSeq
+      ) {
+        return;
+      }
+      if (error instanceof ApiError && error.status === 401 && onUnauthorized) {
+        onUnauthorized();
+        return;
+      }
+      setEstimateError(formatEstimateErrorMessage(error));
+      openManualFormWithRawText(trimmed);
+    } finally {
+      if (mountedRef.current && estimateSeqRef.current === seq) {
+        setEstimating(false);
+        if (estimateAbortRef.current === controller) {
+          estimateAbortRef.current = null;
+        }
+      }
+    }
+  }
+
+  function handlePreviewItemChange<
+    K extends
+      | "included"
+      | "name"
+      | "mealSlot"
+      | "kcal"
+      | "proteinG"
+      | "carbsG"
+      | "fatG"
+      | "assumption",
+  >(itemKey: string, field: K, value: DraftMealItem[K]) {
+    const rotateId = field !== "included";
+    setEstimationPreview((prev) => {
+      if (!prev) {
+        return prev;
+      }
+      return {
+        ...prev,
+        summaryError: null,
+        items: prev.items.map((item) => {
+          if (item.key !== itemKey) {
+            return item;
+          }
+          const nextFieldErrors = { ...item.fieldErrors };
+          if (field !== "included") {
+            delete nextFieldErrors[field as MealField];
+          }
+          return {
+            ...item,
+            [field]: value,
+            clientRequestId: rotateId ? crypto.randomUUID() : item.clientRequestId,
+            fieldErrors: nextFieldErrors,
+            error: null,
+            savedFoodMissing: false,
+          };
+        }),
+      };
+    });
+  }
+
+  function handlePreviewHydrationChange(
+    patch: Partial<Pick<DraftHydrationItem, "included" | "amountMl">>,
+  ) {
+    const rotateId = patch.amountMl !== undefined;
+    setEstimationPreview((prev) => {
+      if (!prev || !prev.hydration) {
+        return prev;
+      }
+      return {
+        ...prev,
+        summaryError: null,
+        hydration: {
+          ...prev.hydration,
+          ...patch,
+          clientRequestId: rotateId ? crypto.randomUUID() : prev.hydration.clientRequestId,
+          error: null,
+        },
+      };
+    });
+  }
+
+  async function persistPreviewItems(
+    targetPreview: EstimationPreviewState,
+    includeHydration: boolean,
+  ): Promise<void> {
+    if (!snapshot || targetPreview.confirming) {
+      return;
+    }
+
+    const originDate = snapshot.date;
+    const originNavSeq = requestSeqRef.current;
+
+    let hasClientValidationError = false;
+    const validatedItems = targetPreview.items.map((item) => {
+      if (!item.included) {
+        return { item, payload: null, nextFieldErrors: {} as MealFieldErrors, error: null };
+      }
+      const parsedNums = parseMealNumbers(item);
+      const clientErrors: MealFieldErrors = { ...parsedNums.errors };
+      if (!item.name.trim()) {
+        clientErrors.name = "Meal name is required.";
+      }
+      if (Object.keys(clientErrors).length > 0) {
+        hasClientValidationError = true;
+        return { item, payload: null, nextFieldErrors: clientErrors, error: null };
+      }
+
+      const candidate = {
+        clientRequestId: item.clientRequestId,
+        entryDate: originDate,
+        mealSlot: item.mealSlot === "" ? null : item.mealSlot,
+        name: item.name.trim(),
+        kcal: parsedNums.kcal as number,
+        proteinG: parsedNums.proteinG as number,
+        carbsG: parsedNums.carbsG as number,
+        fatG: parsedNums.fatG as number,
+        source: item.source,
+        assumption: item.assumption.trim() || null,
+        rawInput: targetPreview.rawInput,
+        savedFoodId: item.source === "saved_food" ? item.savedFoodId : null,
+        loggedAmount: item.loggedAmount,
+        loggedUnit: item.loggedUnit,
+      };
+      const parsed = CreateMealRequestSchema.safeParse(candidate);
+      if (!parsed.success) {
+        hasClientValidationError = true;
+        const formatted = extractMealFieldErrors(parsed.error);
+        return {
+          item,
+          payload: null,
+          nextFieldErrors: formatted.fieldErrors ?? {},
+          error: formatted.error,
+        };
+      }
+      return {
+        item,
+        payload: normalizeCreateMealPayload(parsed.data),
+        nextFieldErrors: {} as MealFieldErrors,
+        error: null,
+      };
+    });
+
+    let hydrationPayload: ReturnType<typeof normalizeCreateHydrationPayload> | null = null;
+    let hydrationValidationError: string | null = null;
+    if (includeHydration && targetPreview.hydration && targetPreview.hydration.included) {
+      const parsedAmount = parseStrictInteger(targetPreview.hydration.amountMl, "Hydration (ml)");
+      if (parsedAmount.error || parsedAmount.value === undefined) {
+        hasClientValidationError = true;
+        hydrationValidationError = parsedAmount.error ?? "Enter a whole number of milliliters.";
+      } else {
+        const parsedHyd = CreateHydrationRequestSchema.safeParse({
+          clientRequestId: targetPreview.hydration.clientRequestId,
+          entryDate: originDate,
+          amountMl: parsedAmount.value,
+          source: "estimated",
+        });
+        if (!parsedHyd.success) {
+          hasClientValidationError = true;
+          hydrationValidationError =
+            parsedHyd.error.issues[0]?.message ?? "Invalid hydration amount.";
+        } else {
+          hydrationPayload = normalizeCreateHydrationPayload(parsedHyd.data);
+        }
+      }
+    }
+
+    if (hasClientValidationError) {
+      setEstimationPreview({
+        ...targetPreview,
+        confirming: false,
+        summaryError: "Fix the highlighted fields before saving.",
+        items: validatedItems.map((entry) => ({
+          ...entry.item,
+          fieldErrors: entry.nextFieldErrors,
+          error: entry.error,
+          savedFoodMissing: false,
+        })),
+        hydration: targetPreview.hydration
+          ? { ...targetPreview.hydration, error: hydrationValidationError }
+          : null,
+      });
+      return;
+    }
+
+    setEstimationPreview({
+      ...targetPreview,
+      confirming: true,
+      summaryError: null,
+    });
+
+    const remainingItems: DraftMealItem[] = [];
+    let savedMealCount = 0;
+    let savedHydrationMl: number | null = null;
+
+    for (const entry of validatedItems) {
+      if (!entry.item.included) {
+        continue;
+      }
+      if (!entry.payload) {
+        remainingItems.push(entry.item);
+        continue;
+      }
+      try {
+        const created = await repository.createMeal(entry.payload);
+        savedMealCount += 1;
+        setSnapshot((prev) => {
+          if (!prev || prev.date !== created.entryDate) {
+            return prev;
+          }
+          return rebuildSnapshotWithMeals(prev, upsertMealInList(prev.meals, created));
+        });
+      } catch (error: unknown) {
+        if (error instanceof ApiError && error.status === 401 && onUnauthorized) {
+          onUnauthorized();
+          return;
+        }
+        if (error instanceof ApiError && error.status === 400 && error.fieldErrors?.savedFoodId) {
+          remainingItems.push({
+            ...entry.item,
+            error: error.fieldErrors.savedFoodId,
+            savedFoodMissing: true,
+          });
+        } else if (error instanceof ApiError && error.status === 400) {
+          remainingItems.push({
+            ...entry.item,
+            fieldErrors: mapServerMealFieldErrors(error),
+            error: error.message,
+            savedFoodMissing: false,
+          });
+        } else {
+          // Keep original clientRequestId intact for safe idempotent retry.
+          remainingItems.push({
+            ...entry.item,
+            error: "Unable to save meal. Check your connection and retry.",
+            savedFoodMissing: false,
+          });
+        }
+      }
+    }
+
+    let remainingHydration: DraftHydrationItem | null = targetPreview.hydration;
+    if (includeHydration && hydrationPayload && targetPreview.hydration) {
+      try {
+        const createdHyd = await repository.createHydration(hydrationPayload);
+        savedHydrationMl = createdHyd.amountMl;
+        remainingHydration = null;
+        setSnapshot((prev) => {
+          if (!prev || prev.date !== createdHyd.entryDate) {
+            return prev;
+          }
+          return rebuildSnapshotWithHydration(
+            prev,
+            upsertHydrationInList(prev.hydration, createdHyd),
+          );
+        });
+      } catch (error: unknown) {
+        if (error instanceof ApiError && error.status === 401 && onUnauthorized) {
+          onUnauthorized();
+          return;
+        }
+        remainingHydration = {
+          ...targetPreview.hydration,
+          error:
+            error instanceof ApiError && error.status === 400
+              ? error.message
+              : "Unable to save hydration. Check your connection and retry.",
+        };
+      }
+    } else if (includeHydration && targetPreview.hydration && !targetPreview.hydration.included) {
+      remainingHydration = null;
+    }
+
+    if (!mountedRef.current || requestSeqRef.current !== originNavSeq) {
+      return;
+    }
+
+    const hasRemainingErrors =
+      remainingItems.length > 0 ||
+      (remainingHydration !== null && remainingHydration.error !== null);
+
+    if (hasRemainingErrors) {
+      setEstimationPreview({
+        ...targetPreview,
+        items: remainingItems,
+        hydration: remainingHydration,
+        confirming: false,
+        summaryError:
+          savedMealCount > 0 || savedHydrationMl !== null
+            ? "Some items were saved. Review and retry the remaining item(s)."
+            : "Unable to save draft items. Review the errors below and retry.",
+      });
+      return;
+    }
+
+    setEstimationPreview(null);
+    setQuickLogText("");
+    setEstimateError(null);
+    setEstimateEmptyNotice(false);
+    const parts: string[] = [];
+    if (savedMealCount > 0) {
+      parts.push(`${savedMealCount} ${savedMealCount === 1 ? "meal" : "meals"}`);
+    }
+    if (savedHydrationMl !== null) {
+      parts.push(`${savedHydrationMl} ml hydration`);
+    }
+    setStatusBanner({
+      message: parts.length > 0 ? `Saved ${parts.join(" and ")}.` : "Nothing saved.",
+    });
+  }
+
+  async function handleConfirmPreview(): Promise<void> {
+    if (!estimationPreview) {
+      return;
+    }
+    await persistPreviewItems(estimationPreview, true);
+  }
+
+  function handleUnlinkAndRetryItem(itemKey: string) {
+    if (!estimationPreview || estimationPreview.confirming) {
+      return;
+    }
+    const targetItem = estimationPreview.items.find((item) => item.key === itemKey);
+    if (!targetItem) {
+      return;
+    }
+    const unlinkedItem: DraftMealItem = {
+      ...targetItem,
+      clientRequestId: crypto.randomUUID(),
+      source: "estimated",
+      savedFoodId: null,
+      loggedAmount: null,
+      loggedUnit: null,
+      fieldErrors: {},
+      error: null,
+      savedFoodMissing: false,
+    };
+    const nextPreview: EstimationPreviewState = {
+      ...estimationPreview,
+      items: estimationPreview.items.map((item) => (item.key === itemKey ? unlinkedItem : item)),
+    };
+    void persistPreviewItems(nextPreview, true);
+  }
+
   const groupedMeals = useMemo(() => {
     const groups = new Map<MealSlotGroupKey, MealEntry[]>();
     for (const key of SLOT_ORDER) {
@@ -1125,6 +1654,100 @@ export function DiaryView({
             </button>
           ) : null}
         </div>
+
+        <form
+          className="m3-card-tonal stack-sm"
+          aria-label="Quick log meal description"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void handleQuickLogSubmit();
+          }}
+        >
+          <label htmlFor="quick-log-input" className="field-label">
+            Quick log (text or keyboard dictation)
+          </label>
+          <textarea
+            id="quick-log-input"
+            className="m3-input quick-log-textarea"
+            maxLength={MEAL_RAW_INPUT_MAX}
+            autoCapitalize="sentences"
+            spellCheck
+            placeholder='e.g. "200g rolled oats" or "2 eggs, toast, and 300ml water"'
+            value={quickLogText}
+            disabled={estimating}
+            onChange={(event) => {
+              setQuickLogText(event.target.value);
+              setEstimateError(null);
+              setEstimateEmptyNotice(false);
+            }}
+          />
+          <div className="quick-log-controls">
+            <select
+              aria-label="Estimation mode"
+              className="m3-input m3-select quick-log-mode"
+              value={quickLogMode}
+              disabled={estimating}
+              onChange={(event) => {
+                setQuickLogMode(event.target.value as EstimationMode);
+                setEstimateError(null);
+                setEstimateEmptyNotice(false);
+              }}
+            >
+              <option value="hybrid">Hybrid (Saved Foods + AI)</option>
+              <option value="ai_only">AI only</option>
+              <option value="manual">Manual only</option>
+            </select>
+            <button type="submit" className="m3-btn-filled" disabled={estimating}>
+              {estimating
+                ? "Estimating..."
+                : quickLogMode === "manual"
+                  ? "Add manually"
+                  : "Estimate"}
+            </button>
+          </div>
+          <p className="muted-text">
+            Use your device keyboard dictation or type freely. AI estimates are always reviewed
+            before saving.
+          </p>
+        </form>
+
+        {estimateError ? (
+          <div className="m3-banner-error" role="alert">
+            {estimateError}
+          </div>
+        ) : null}
+
+        {estimateEmptyNotice ? (
+          <div className="m3-banner-warning stack-sm">
+            <output>
+              No meal or hydration items could be extracted from that description. Edit the text or
+              add manually.
+            </output>
+            <div>
+              <button
+                type="button"
+                className="m3-btn-outlined"
+                onClick={() => {
+                  setEstimateEmptyNotice(false);
+                  openManualFormWithRawText(quickLogText);
+                }}
+              >
+                Add manually
+              </button>
+            </div>
+          </div>
+        ) : null}
+
+        {estimationPreview ? (
+          <EstimationPreview
+            preview={estimationPreview}
+            onItemFieldChange={handlePreviewItemChange}
+            onUnlinkAndRetryItem={handleUnlinkAndRetryItem}
+            onHydrationChange={handlePreviewHydrationChange}
+            onConfirm={handleConfirmPreview}
+            onDiscard={() => setEstimationPreview(null)}
+          />
+        ) : null}
 
         {addOpen ? (
           <div className="m3-card-tonal stack-md">
