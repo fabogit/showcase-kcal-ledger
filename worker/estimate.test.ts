@@ -273,9 +273,13 @@ describe("Worker POST /api/estimate HTTP boundary seam", () => {
       code: EstimationProviderError["code"];
       expectedStatus: number;
       retryAfter?: number;
+      upstreamStatus?: number;
     }> = [
-      { code: "rate_limited", expectedStatus: 429, retryAfter: 17 },
-      { code: "upstream_unavailable", expectedStatus: 503 },
+      { code: "rate_limited", expectedStatus: 429, retryAfter: 17, upstreamStatus: 429 },
+      { code: "upstream_unavailable", expectedStatus: 502, upstreamStatus: 400 },
+      { code: "upstream_unavailable", expectedStatus: 502, upstreamStatus: 401 },
+      { code: "upstream_unavailable", expectedStatus: 502, upstreamStatus: 403 },
+      { code: "upstream_unavailable", expectedStatus: 503, upstreamStatus: 503 },
       { code: "timeout", expectedStatus: 504 },
       { code: "invalid_output", expectedStatus: 502 },
     ];
@@ -288,6 +292,7 @@ describe("Worker POST /api/estimate HTTP boundary seam", () => {
               scenario.code,
               `Failed with ${scenario.code}`,
               scenario.retryAfter,
+              scenario.upstreamStatus,
             );
           },
         }),

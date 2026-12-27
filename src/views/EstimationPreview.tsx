@@ -153,7 +153,7 @@ export function EstimationPreview({
           <h3 className="section-title">Preview &amp; Confirm</h3>
           <div className="diary-chip-row">
             <span className="m3-chip">{getProviderLabel(preview.providerId)}</span>
-            <span className="m3-chip diary-tabular">
+            <span className="m3-chip m3-chip-wrap diary-tabular">
               {includedTotals.kcal} kcal · P {includedTotals.proteinG}g · C {includedTotals.carbsG}g
               · F {includedTotals.fatG}g
             </span>
@@ -169,7 +169,7 @@ export function EstimationPreview({
         </button>
       </div>
 
-      <p className="muted-text">
+      <p className="muted-text" style={{ overflowWrap: "anywhere" }}>
         Review and edit items before saving to your Diary Day. Original input:{" "}
         <em>&ldquo;{preview.rawInput}&rdquo;</em>
       </p>
@@ -243,9 +243,10 @@ export function EstimationPreview({
                       disabled={preview.confirming || !item.included}
                       onChange={(event) => onItemFieldChange(item.key, "name", event.target.value)}
                       aria-invalid={Boolean(item.fieldErrors.name) || undefined}
+                      aria-describedby={item.fieldErrors.name ? `${prefix}-name-error` : undefined}
                     />
                     {item.fieldErrors.name ? (
-                      <span className="field-error" role="alert">
+                      <span id={`${prefix}-name-error`} className="field-error" role="alert">
                         {item.fieldErrors.name}
                       </span>
                     ) : null}
@@ -287,9 +288,10 @@ export function EstimationPreview({
                       disabled={preview.confirming || !item.included}
                       onChange={(event) => onItemFieldChange(item.key, "kcal", event.target.value)}
                       aria-invalid={Boolean(item.fieldErrors.kcal) || undefined}
+                      aria-describedby={item.fieldErrors.kcal ? `${prefix}-kcal-error` : undefined}
                     />
                     {item.fieldErrors.kcal ? (
-                      <span className="field-error" role="alert">
+                      <span id={`${prefix}-kcal-error`} className="field-error" role="alert">
                         {item.fieldErrors.kcal}
                       </span>
                     ) : null}
@@ -310,9 +312,12 @@ export function EstimationPreview({
                         onItemFieldChange(item.key, "proteinG", event.target.value)
                       }
                       aria-invalid={Boolean(item.fieldErrors.proteinG) || undefined}
+                      aria-describedby={
+                        item.fieldErrors.proteinG ? `${prefix}-protein-error` : undefined
+                      }
                     />
                     {item.fieldErrors.proteinG ? (
-                      <span className="field-error" role="alert">
+                      <span id={`${prefix}-protein-error`} className="field-error" role="alert">
                         {item.fieldErrors.proteinG}
                       </span>
                     ) : null}
@@ -333,9 +338,12 @@ export function EstimationPreview({
                         onItemFieldChange(item.key, "carbsG", event.target.value)
                       }
                       aria-invalid={Boolean(item.fieldErrors.carbsG) || undefined}
+                      aria-describedby={
+                        item.fieldErrors.carbsG ? `${prefix}-carbs-error` : undefined
+                      }
                     />
                     {item.fieldErrors.carbsG ? (
-                      <span className="field-error" role="alert">
+                      <span id={`${prefix}-carbs-error`} className="field-error" role="alert">
                         {item.fieldErrors.carbsG}
                       </span>
                     ) : null}
@@ -354,9 +362,10 @@ export function EstimationPreview({
                       disabled={preview.confirming || !item.included}
                       onChange={(event) => onItemFieldChange(item.key, "fatG", event.target.value)}
                       aria-invalid={Boolean(item.fieldErrors.fatG) || undefined}
+                      aria-describedby={item.fieldErrors.fatG ? `${prefix}-fat-error` : undefined}
                     />
                     {item.fieldErrors.fatG ? (
-                      <span className="field-error" role="alert">
+                      <span id={`${prefix}-fat-error`} className="field-error" role="alert">
                         {item.fieldErrors.fatG}
                       </span>
                     ) : null}
@@ -377,9 +386,12 @@ export function EstimationPreview({
                       onItemFieldChange(item.key, "assumption", event.target.value)
                     }
                     aria-invalid={Boolean(item.fieldErrors.assumption) || undefined}
+                    aria-describedby={
+                      item.fieldErrors.assumption ? `${prefix}-assumption-error` : undefined
+                    }
                   />
                   {item.fieldErrors.assumption ? (
-                    <span className="field-error" role="alert">
+                    <span id={`${prefix}-assumption-error`} className="field-error" role="alert">
                       {item.fieldErrors.assumption}
                     </span>
                   ) : null}
@@ -442,10 +454,15 @@ export function EstimationPreview({
               aria-invalid={
                 Boolean(preview.hydration.error || hydrationLiveValid?.error) || undefined
               }
+              aria-describedby={
+                preview.hydration.error || hydrationLiveValid?.error
+                  ? "estimate-hydration-amount-error"
+                  : undefined
+              }
             />
-            {preview.hydration.error ? (
-              <span className="field-error" role="alert">
-                {preview.hydration.error}
+            {preview.hydration.error || hydrationLiveValid?.error ? (
+              <span id="estimate-hydration-amount-error" className="field-error" role="alert">
+                {preview.hydration.error ?? hydrationLiveValid?.error}
               </span>
             ) : null}
           </div>

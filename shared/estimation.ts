@@ -226,14 +226,16 @@ export function extractInteractionOutputText(payload: unknown): string | null {
   }
 
   const trailingTexts: string[] = [];
+  let sawTrailingModelOutput = false;
   for (let i = record.steps.length - 1; i >= 0; i -= 1) {
     const step = record.steps[i] as { type?: unknown; content?: unknown } | null;
     if (!step || typeof step !== "object" || step.type !== "model_output") {
-      if (trailingTexts.length > 0) {
+      if (sawTrailingModelOutput) {
         break;
       }
       continue;
     }
+    sawTrailingModelOutput = true;
     if (!Array.isArray(step.content)) {
       continue;
     }
@@ -290,12 +292,19 @@ export interface EstimationProvider {
 export class EstimationProviderError extends Error {
   readonly code: EstimationErrorCode;
   readonly retryAfterSeconds?: number;
+  readonly upstreamStatus?: number;
 
-  constructor(code: EstimationErrorCode, message: string, retryAfterSeconds?: number) {
+  constructor(
+    code: EstimationErrorCode,
+    message: string,
+    retryAfterSeconds?: number,
+    upstreamStatus?: number,
+  ) {
     super(message);
     this.name = "EstimationProviderError";
     this.code = code;
     this.retryAfterSeconds = retryAfterSeconds;
+    this.upstreamStatus = upstreamStatus;
   }
 }
 

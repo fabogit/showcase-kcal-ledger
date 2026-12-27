@@ -1434,4 +1434,71 @@ describe("DiaryView UI seam", () => {
     await user.click(await screen.findByRole("button", { name: "Estimate" }));
     await waitFor(() => expect(onUnauthorized).toHaveBeenCalledTimes(1));
   });
+
+  it("clears an open unconfirmed preview on Diary Day switch and forwards 401 during Confirm createMeal/createHydration (Minor #8)", async () => {
+    const user = userEvent.setup();
+    const onUnauthorized = vi.fn<() => void>();
+    const draftResponse = {
+      items: [
+        {
+          name: "Banana",
+          kcal: 105,
+          proteinG: 1.3,
+          carbsG: 27,
+          fatG: 0.4,
+          source: "estimated" as const,
+          mealSlot: "snack" as const,
+          confidence: "high" as const,
+          assumption: "One medium banana",
+          savedFoodId: null,
+          loggedAmount: null,
+          loggedUnit: null,
+          macroConsistency: {
+            expectedKcal: 117,
+            deltaKcal: 12,
+            discrepancyRatio: 0.114,
+            hasWarning: false,
+          },
+        },
+      ],
+      waterMl: 250,
+      providerId: "gemini",
+      inferredMealSlot: "snack" as const,
+      rawInput: "banana and water",
+      fallbackSuggested: false,
+    };
+
+    const estimateMeal = vi.fn<DataRepository["estimateMeal"]>(async () => draftResponse);
+    const createMeal = vi
+      .fn<DataRepository["createMeal"]>()
+      .mockRejectedValueOnce(new ApiError("Unauthorized", 401))
+      .mockResolvedValueOnce(makeMeal({ id: "m-ban", name: "Banana", kcal: 105 }));
+    const createHydration = vi
+      .fn<DataRepository["createHydration"]>()
+      .mockRejectedValueOnce(new ApiError("Unauthorized", 401));
+
+    const repo = createStubRepository({ estimateMeal, createMeal, createHydration });
+    render(<DiaryView repository={repo} onUnauthorized={onUnauthorized} />);
+
+    // Open preview -> switch day -> preview MUST clear
+    await user.type(await screen.findByLabelText(/Quick log \(text/i), "banana and water");
+    await user.click(screen.getByRole("button", { name: "Estimate" }));
+    expect(
+      await screen.findByRole("form", { name: /Estimation preview and confirm/i }),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Previous day" }));
+    expect(
+      screen.queryByRole("form", { name: /Estimation preview and confirm/i }),
+    ).not.toBeInTheDocument();
+
+    // Open preview -> Confirm hits 401 on createMeal
+    await user.click(await screen.findByRole("button", { name: "Estimate" }));
+    await user.click(await screen.findByRole("button", { name: /Confirm & Save \(2\)/i }));
+    await waitFor(() => expect(onUnauthorized).toHaveBeenCalledTimes(1));
+
+    // Confirm succeeds on createMeal, then hits 401 on createHydration (fresh Estimate cycle)
+    await user.click(screen.getByRole("button", { name: "Estimate" }));
+    await user.click(await screen.findByRole("button", { name: /Confirm & Save \(2\)/i }));
+    await waitFor(() => expect(onUnauthorized).toHaveBeenCalledTimes(2));
+  });
 });

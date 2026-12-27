@@ -1116,7 +1116,7 @@ export function DiaryView({
       | "fatG"
       | "assumption",
   >(itemKey: string, field: K, value: DraftMealItem[K]) {
-    const rotateId = field !== "included";
+    const nextRequestId = field !== "included" ? crypto.randomUUID() : null;
     setEstimationPreview((prev) => {
       if (!prev) {
         return prev;
@@ -1135,7 +1135,7 @@ export function DiaryView({
           return {
             ...item,
             [field]: value,
-            clientRequestId: rotateId ? crypto.randomUUID() : item.clientRequestId,
+            clientRequestId: nextRequestId ?? item.clientRequestId,
             fieldErrors: nextFieldErrors,
             error: null,
             savedFoodMissing: false,
@@ -1148,7 +1148,7 @@ export function DiaryView({
   function handlePreviewHydrationChange(
     patch: Partial<Pick<DraftHydrationItem, "included" | "amountMl">>,
   ) {
-    const rotateId = patch.amountMl !== undefined;
+    const nextRequestId = patch.amountMl !== undefined ? crypto.randomUUID() : null;
     setEstimationPreview((prev) => {
       if (!prev || !prev.hydration) {
         return prev;
@@ -1159,7 +1159,7 @@ export function DiaryView({
         hydration: {
           ...prev.hydration,
           ...patch,
-          clientRequestId: rotateId ? crypto.randomUUID() : prev.hydration.clientRequestId,
+          clientRequestId: nextRequestId ?? prev.hydration.clientRequestId,
           error: null,
         },
       };
@@ -1298,7 +1298,9 @@ export function DiaryView({
         });
       } catch (error: unknown) {
         if (error instanceof ApiError && error.status === 401 && onUnauthorized) {
-          onUnauthorized();
+          if (mountedRef.current) {
+            onUnauthorized();
+          }
           return;
         }
         if (error instanceof ApiError && error.status === 400 && error.fieldErrors?.savedFoodId) {
@@ -1342,7 +1344,9 @@ export function DiaryView({
         });
       } catch (error: unknown) {
         if (error instanceof ApiError && error.status === 401 && onUnauthorized) {
-          onUnauthorized();
+          if (mountedRef.current) {
+            onUnauthorized();
+          }
           return;
         }
         remainingHydration = {

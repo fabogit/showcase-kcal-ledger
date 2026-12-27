@@ -129,22 +129,28 @@ export function createGeminiFetchClient(
         });
 
         if (!response.ok) {
+          void response.body?.cancel().catch(() => undefined);
           if (response.status === 429) {
             throw new EstimationProviderError(
               "rate_limited",
               "AI estimation quota exceeded. Try again shortly or add manually.",
               parseRetryAfterSeconds(response.headers.get("Retry-After")),
+              429,
             );
           }
           if (response.status === 503 || response.status >= 500) {
             throw new EstimationProviderError(
               "upstream_unavailable",
               "AI estimation service is temporarily unavailable.",
+              undefined,
+              response.status,
             );
           }
           throw new EstimationProviderError(
             "upstream_unavailable",
             "AI estimation request was rejected.",
+            undefined,
+            response.status,
           );
         }
 

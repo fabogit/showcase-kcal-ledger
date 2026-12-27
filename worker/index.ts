@@ -18,7 +18,6 @@ import {
   EstimateMealRequestSchema,
   EstimationProviderError,
   createEstimationProviderRegistry,
-  type EstimationErrorCode,
   type EstimationProvider,
 } from "../shared/estimation.ts";
 import {
@@ -108,10 +107,18 @@ export interface CreateAppOptions {
   readonly createGeminiClient?: (apiKey: string) => GeminiStructuredClient;
 }
 
-function mapEstimationErrorStatus(code: EstimationErrorCode): 429 | 502 | 503 | 504 {
-  switch (code) {
+function mapEstimationErrorStatus(error: EstimationProviderError): 429 | 502 | 503 | 504 {
+  switch (error.code) {
     case "missing_api_key":
+      return 503;
     case "upstream_unavailable":
+      if (
+        error.upstreamStatus !== undefined &&
+        error.upstreamStatus >= 400 &&
+        error.upstreamStatus < 500
+      ) {
+        return 502;
+      }
       return 503;
     case "rate_limited":
       return 429;
@@ -571,7 +578,7 @@ export function createApp(options: CreateAppOptions = {}): Hono<{ Bindings: AppB
         return c.json({ error: error.message }, 400);
       }
       if (error instanceof EstimationProviderError) {
-        const statusCode = mapEstimationErrorStatus(error.code);
+        const statusCode = mapEstimationErrorStatus(error);
         console.error(
           JSON.stringify({
             event: "estimate_failed",

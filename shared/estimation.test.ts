@@ -195,6 +195,16 @@ describe("shared/estimation contracts", () => {
     ).toBeNull();
 
     expect(extractInteractionOutputText({ status: "completed", steps: [] })).toBeNull();
+    expect(
+      extractInteractionOutputText({
+        status: "completed",
+        steps: [
+          { type: "model_output", content: [{ type: "text", text: '{"stale":true}' }] },
+          { type: "thought", signature: "sig" },
+          { type: "model_output", content: [] },
+        ],
+      }),
+    ).toBeNull();
     expect(extractInteractionOutputText("not-an-object")).toBeNull();
   });
 

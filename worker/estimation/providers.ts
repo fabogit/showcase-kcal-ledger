@@ -18,7 +18,11 @@ import {
   type EstimationResponse,
   type SavedFoodCandidate,
 } from "../../shared/estimation.ts";
-import { checkMacroCalorieConsistency, scaleSavedFoodNutrition } from "../../shared/nutrition.ts";
+import {
+  checkMacroCalorieConsistency,
+  resolveServingMultiplierAmount,
+  scaleSavedFoodNutrition,
+} from "../../shared/nutrition.ts";
 import { SAVED_FOOD_AMOUNT_MAX } from "../../shared/savedFoods.ts";
 import type { GeminiStructuredClient } from "./geminiClient.ts";
 import {
@@ -62,11 +66,14 @@ function formatCandidatesBlock(candidates: readonly SavedFoodCandidate[]): strin
     c: food.carbsG,
     f: food.fatG,
   }));
-  return JSON.stringify(compact);
+  return JSON.stringify(compact).replaceAll("<", "\\u003c").replaceAll(">", "\\u003e");
 }
 
 function buildUserPrompt(request: EstimationRequest): string {
-  const safeText = request.text.trim().replaceAll("</meal_description>", "");
+  const safeText = request.text
+    .trim()
+    .replaceAll(/<\/?meal_description>/gi, "")
+    .replaceAll(/<\/?saved_foods_candidates>/gi, "");
   const slotHint = request.defaultMealSlot
     ? `Default meal slot hint: ${request.defaultMealSlot}`
     : "";
@@ -170,6 +177,7 @@ export class GeminiEstimationProvider implements EstimationProvider {
       const matchedCandidate =
         draft.savedFoodId !== null ? candidateMap.get(draft.savedFoodId) : undefined;
 
+      let resolvedCandidateAmount: number | null = null;
       if (
         matchedCandidate &&
         typeof draft.loggedAmount === "number" &&
@@ -177,7 +185,31 @@ export class GeminiEstimationProvider implements EstimationProvider {
         draft.loggedAmount > 0 &&
         draft.loggedAmount <= SAVED_FOOD_AMOUNT_MAX
       ) {
-        const scaled = scaleSavedFoodNutrition(matchedCandidate, draft.loggedAmount);
+        if (
+          draft.loggedUnit === "serving" &&
+          matchedCandidate.defaultServingAmount !== null &&
+          matchedCandidate.referenceUnit !== "serving"
+        ) {
+          resolvedCandidateAmount = resolveServingMultiplierAmount(
+            draft.loggedAmount,
+            matchedCandidate.defaultServingAmount,
+          );
+        } else if (
+          draft.loggedUnit === null ||
+          draft.loggedUnit === matchedCandidate.referenceUnit
+        ) {
+          resolvedCandidateAmount = draft.loggedAmount;
+        }
+      }
+
+      if (matchedCandidate && resolvedCandidateAmount !== null) {
+        if (resolvedCandidateAmount <= 0 || resolvedCandidateAmount > SAVED_FOOD_AMOUNT_MAX) {
+          throw new EstimationProviderError(
+            "invalid_output",
+            "AI estimation scaled a Saved Food outside allowed nutrition bounds.",
+          );
+        }
+        const scaled = scaleSavedFoodNutrition(matchedCandidate, resolvedCandidateAmount);
         if (
           scaled.loggedAmount > 0 &&
           scaled.loggedAmount <= SAVED_FOOD_AMOUNT_MAX &&
