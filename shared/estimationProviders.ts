@@ -25,6 +25,8 @@ export function mapEstimationErrorStatus(error: EstimationProviderError): 429 | 
   switch (error.code) {
     case "missing_api_key":
       return 503;
+    case "invalid_api_key":
+      return 502;
     case "upstream_unavailable":
       if (
         error.upstreamStatus !== undefined &&

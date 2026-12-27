@@ -145,6 +145,9 @@ describe("shared/estimationProviders", () => {
     expect(
       mapEstimationErrorStatus(new EstimationProviderError("missing_api_key", "missing")),
     ).toBe(503);
+    expect(
+      mapEstimationErrorStatus(new EstimationProviderError("invalid_api_key", "invalid")),
+    ).toBe(502);
     expect(mapEstimationErrorStatus(new EstimationProviderError("rate_limited", "limit"))).toBe(
       429,
     );

@@ -72,6 +72,7 @@ export interface DiaryViewProps {
   onUnauthorized?: () => void;
   initialDate?: string;
   onConsumeInitialDate?: () => void;
+  onOpenSettings?: () => void;
 }
 
 type MealSlotGroupKey = MealSlot | "uncategorized";
@@ -197,6 +198,7 @@ export function DiaryView({
   onUnauthorized,
   initialDate,
   onConsumeInitialDate,
+  onOpenSettings,
 }: DiaryViewProps) {
   const [selectedDate, setSelectedDate] = useState<string | undefined>(initialDate);
   const [syncedInitialDate, setSyncedInitialDate] = useState<string | undefined>(initialDate);
@@ -254,6 +256,7 @@ export function DiaryView({
   const modeInitializedRef = useRef(false);
   const [estimating, setEstimating] = useState(false);
   const [estimateError, setEstimateError] = useState<string | null>(null);
+  const [estimateNeedsSettings, setEstimateNeedsSettings] = useState(false);
   const [estimateEmptyNotice, setEstimateEmptyNotice] = useState(false);
   const [estimationPreview, setEstimationPreview] = useState<EstimationPreviewState | null>(null);
   const estimateAbortRef = useRef<AbortController | null>(null);
@@ -342,6 +345,7 @@ export function DiaryView({
     estimateSeqRef.current += 1;
     setEstimating(false);
     setEstimateError(null);
+    setEstimateNeedsSettings(false);
     setEstimateEmptyNotice(false);
     setEstimationPreview(null);
     if (addOpen) {
@@ -955,30 +959,59 @@ export function DiaryView({
     setAddOpen(true);
   }
 
-  function formatEstimateErrorMessage(error: unknown): string {
+  function formatEstimateError(error: unknown): { message: string; needsSettings: boolean } {
     if (error instanceof ApiError) {
+      if (repository.mode === "demo") {
+        if (error.code === "missing_api_key" || error.code === "invalid_api_key") {
+          return { message: error.message, needsSettings: true };
+        }
+        if (error.status === 503 && error.code === "upstream_unavailable") {
+          return { message: error.message, needsSettings: false };
+        }
+        if (error.status === 502 && error.code === "invalid_output") {
+          return {
+            message:
+              "AI estimation returned an unusable response. Try again or add your meal manually below.",
+            needsSettings: false,
+          };
+        }
+      }
       if (error.status === 429) {
-        return error.retryAfterSeconds !== undefined
-          ? `AI estimation quota exceeded. Retry in ${error.retryAfterSeconds}s or add your meal manually below.`
-          : "AI estimation quota exceeded. Try again shortly or add your meal manually below.";
+        return {
+          message:
+            error.retryAfterSeconds !== undefined
+              ? `AI estimation quota exceeded. Retry in ${error.retryAfterSeconds}s or add your meal manually below.`
+              : "AI estimation quota exceeded. Try again shortly or add your meal manually below.",
+          needsSettings: false,
+        };
       }
       if (error.status === 503 && error.code === "missing_api_key") {
-        if (repository.mode === "demo") {
-          return error.message;
-        }
-        return "AI estimation is not configured on this server. Add your meal manually below.";
+        return {
+          message: "AI estimation is not configured on this server. Add your meal manually below.",
+          needsSettings: false,
+        };
       }
       if (error.status === 504) {
-        return "AI estimation timed out. Try again or add your meal manually below.";
+        return {
+          message: "AI estimation timed out. Try again or add your meal manually below.",
+          needsSettings: false,
+        };
       }
       if (error.status === 502) {
-        return "AI estimation returned an unusable response. Try again or add your meal manually below.";
+        return {
+          message:
+            "AI estimation returned an unusable response. Try again or add your meal manually below.",
+          needsSettings: false,
+        };
       }
       if (error.status === 400) {
-        return error.message;
+        return { message: error.message, needsSettings: false };
       }
     }
-    return "Unable to estimate meal right now. Add your meal manually below.";
+    return {
+      message: "Unable to estimate meal right now. Add your meal manually below.",
+      needsSettings: false,
+    };
   }
 
   async function handleQuickLogSubmit(): Promise<void> {
@@ -1010,6 +1043,7 @@ export function DiaryView({
     const originNavSeq = requestSeqRef.current;
 
     setEstimateError(null);
+    setEstimateNeedsSettings(false);
     setEstimateEmptyNotice(false);
     setEstimationPreview(null);
     setStatusBanner(null);
@@ -1096,7 +1130,9 @@ export function DiaryView({
         onUnauthorized();
         return;
       }
-      setEstimateError(formatEstimateErrorMessage(error));
+      const formattedError = formatEstimateError(error);
+      setEstimateError(formattedError.message);
+      setEstimateNeedsSettings(formattedError.needsSettings);
       openManualFormWithRawText(trimmed);
     } finally {
       if (mountedRef.current && estimateSeqRef.current === seq) {
@@ -1389,6 +1425,7 @@ export function DiaryView({
     setEstimationPreview(null);
     setQuickLogText("");
     setEstimateError(null);
+    setEstimateNeedsSettings(false);
     setEstimateEmptyNotice(false);
     const parts: string[] = [];
     if (savedMealCount > 0) {
@@ -1719,8 +1756,15 @@ export function DiaryView({
         </form>
 
         {estimateError ? (
-          <div className="m3-banner-error" role="alert">
-            {estimateError}
+          <div className="m3-banner-error stack-sm" role="alert">
+            <span>{estimateError}</span>
+            {estimateNeedsSettings && onOpenSettings ? (
+              <div>
+                <button type="button" className="m3-btn-outlined" onClick={onOpenSettings}>
+                  Open Settings
+                </button>
+              </div>
+            ) : null}
           </div>
         ) : null}
 

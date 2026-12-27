@@ -13,6 +13,7 @@ import {
   type UpdateMealRequest,
 } from "../../shared/diary.ts";
 import {
+  ESTIMATION_MAX_CANDIDATES,
   EstimateMealRequestSchema,
   EstimationProviderError,
   type EstimationProvider,
@@ -67,7 +68,7 @@ import { createDemoSeedState } from "./demoFixtures.ts";
 import type { DataRepository } from "./repository.ts";
 
 const MISSING_DEMO_AI_KEY_MESSAGE =
-  "Live AI estimation in Demo Sandbox requires your own Gemini API key (coming soon). Saved Foods still match locally in Hybrid mode — or add your meal manually below.";
+  "Live AI estimation in Demo Sandbox requires your own temporary Gemini API key. Add one in Settings (stored in sessionStorage only), use Saved Foods in Hybrid mode, or add your meal manually below.";
 
 const MISSING_SAVED_FOOD_FK_MESSAGE = "Selected Saved Food no longer exists.";
 
@@ -101,10 +102,10 @@ function createAbortError(signal: AbortSignal): unknown {
 }
 
 function isAbortError(error: unknown, signal?: AbortSignal): boolean {
-  if (signal?.aborted) {
-    return true;
-  }
-  return (error instanceof DOMException || error instanceof Error) && error.name === "AbortError";
+  return (
+    ((error instanceof DOMException || error instanceof Error) && error.name === "AbortError") ||
+    (signal?.aborted === true && error === signal.reason)
+  );
 }
 
 function compareSavedFoodListItems(a: SavedFoodListItem, b: SavedFoodListItem): number {
@@ -582,16 +583,26 @@ export class DemoRepository implements DataRepository {
     }
 
     const manualProvider = new ManualFallbackProvider();
-    const fallbackProvider: EstimationProvider = this.estimationProvider ?? {
+    const innerFallback: EstimationProvider = this.estimationProvider ?? {
       id: "demo_unconfigured",
       async estimate() {
         throw new EstimationProviderError("missing_api_key", MISSING_DEMO_AI_KEY_MESSAGE);
       },
     };
+    const lazyFallbackProvider: EstimationProvider = {
+      id: innerFallback.id,
+      estimate: async (request, context) => {
+        const candidates =
+          request.mode === "hybrid"
+            ? this.buildSavedFoodList("").slice(0, ESTIMATION_MAX_CANDIDATES)
+            : [];
+        return innerFallback.estimate({ ...request, savedFoods: candidates }, context);
+      },
+    };
 
     const hybridProvider = new HybridEstimationProvider({
       manualProvider,
-      fallbackProvider,
+      fallbackProvider: lazyFallbackProvider,
       lookupExactSavedFood: async (normalizedName) => {
         for (const food of this.savedFoods.values()) {
           if (food.normalizedName === normalizedName) {
@@ -602,14 +613,12 @@ export class DemoRepository implements DataRepository {
       },
     });
 
-    const rankedCandidates = parsed.data.mode === "hybrid" ? this.buildSavedFoodList("") : [];
-
     try {
       return await hybridProvider.estimate(
         {
           text: parsed.data.text,
           mode: parsed.data.mode,
-          savedFoods: rankedCandidates,
+          savedFoods: [],
         },
         signal ? { signal } : undefined,
       );

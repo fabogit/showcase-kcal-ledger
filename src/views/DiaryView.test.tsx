@@ -1502,31 +1502,142 @@ describe("DiaryView UI seam", () => {
     await waitFor(() => expect(onUnauthorized).toHaveBeenCalledTimes(2));
   });
 
-  it("surfaces Demo error.message for 503 missing_api_key without leaking Owner server copy", async () => {
+  it("surfaces Demo error.message for 503 missing_api_key and 502 invalid_api_key with Open Settings button, and 503 upstream_unavailable without Open Settings", async () => {
     const user = userEvent.setup();
-    const demoMessage =
-      "Live AI estimation in Demo Sandbox requires your own Gemini API key (coming soon).";
+    const onOpenSettings = vi.fn<() => void>();
+    const missingMessage =
+      "Live AI estimation in Demo Sandbox requires your own temporary Gemini API key.";
+    const invalidKeyMessage =
+      "Your Gemini API key was rejected (HTTP 403). Check or replace it in Settings.";
+    const networkMessage =
+      "Unable to reach the Google Gemini API directly from your browser. Check your network connection or CORS restrictions.";
+
+    const estimateMeal = vi
+      .fn<DataRepository["estimateMeal"]>()
+      .mockRejectedValueOnce(
+        new ApiError(missingMessage, 503, undefined, undefined, "missing_api_key"),
+      )
+      .mockRejectedValueOnce(
+        new ApiError(invalidKeyMessage, 502, undefined, undefined, "invalid_api_key"),
+      )
+      .mockRejectedValueOnce(
+        new ApiError(networkMessage, 503, undefined, undefined, "upstream_unavailable"),
+      );
+
     const repo = createStubRepository({
       mode: "demo",
-      estimateMeal: vi
-        .fn<DataRepository["estimateMeal"]>()
-        .mockRejectedValueOnce(
-          new ApiError(demoMessage, 503, undefined, undefined, "missing_api_key"),
-        ),
+      estimateMeal,
     });
 
+    render(<DiaryView repository={repo} onOpenSettings={onOpenSettings} />);
+    await screen.findByText("0 / 2000 kcal");
+
+    const quickLogInput = screen.getByLabelText("Quick log (text or keyboard dictation)");
+    await user.type(quickLogInput, "sourdough toast with avocado");
+    await user.click(screen.getByRole("button", { name: "Estimate" }));
+
+    let alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(missingMessage);
+    expect(alert).not.toHaveTextContent(/on this server/i);
+    expect(quickLogInput).toHaveValue("sourdough toast with avocado");
+    expect(screen.getByRole("heading", { name: "Add manual meal" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Open Settings" }));
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+
+    // Rejected API key (502 invalid_api_key) also shows Open Settings button
+    await user.click(screen.getByRole("button", { name: "Estimate" }));
+    alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(invalidKeyMessage);
+    expect(screen.getByRole("button", { name: "Open Settings" })).toBeInTheDocument();
+
+    // Direct browser network/CORS failure (503 upstream_unavailable) does NOT show Open Settings
+    await user.click(screen.getByRole("button", { name: "Estimate" }));
+    alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(networkMessage);
+    expect(screen.queryByRole("button", { name: "Open Settings" })).not.toBeInTheDocument();
+  });
+
+  it("handles Demo 429, 504, and 502 invalid_output without losing quickLogText and supports Preview & Confirm", async () => {
+    const user = userEvent.setup();
+    const estimateMeal = vi
+      .fn<DataRepository["estimateMeal"]>()
+      .mockRejectedValueOnce(new ApiError("quota", 429, 25, undefined, "rate_limited"))
+      .mockRejectedValueOnce(new ApiError("slow", 504, undefined, undefined, "timeout"))
+      .mockRejectedValueOnce(new ApiError("bad", 502, undefined, undefined, "invalid_output"))
+      .mockResolvedValueOnce({
+        items: [
+          {
+            name: "Avocado Toast",
+            kcal: 320,
+            proteinG: 9,
+            carbsG: 30,
+            fatG: 18,
+            source: "estimated",
+            mealSlot: "breakfast",
+            confidence: "medium",
+            assumption: "1 slice sourdough + half avocado",
+            savedFoodId: null,
+            loggedAmount: null,
+            loggedUnit: null,
+            macroConsistency: {
+              expectedKcal: 318,
+              deltaKcal: 2,
+              discrepancyRatio: 0.006,
+              hasWarning: false,
+            },
+          },
+        ],
+        waterMl: 0,
+        providerId: "gemini",
+        inferredMealSlot: "breakfast",
+        rawInput: "avocado toast",
+        fallbackSuggested: false,
+      });
+
+    const createMeal = vi.fn<DataRepository["createMeal"]>(async (payload) => ({
+      id: "demo-created-1",
+      clientRequestId: payload.clientRequestId,
+      entryDate: payload.entryDate,
+      loggedAt: "2026-12-20T09:00:00.000Z",
+      mealSlot: payload.mealSlot ?? null,
+      name: payload.name,
+      kcal: payload.kcal,
+      proteinG: payload.proteinG,
+      carbsG: payload.carbsG,
+      fatG: payload.fatG,
+      source: payload.source ?? "estimated",
+      assumption: payload.assumption ?? null,
+      rawInput: payload.rawInput ?? null,
+      createdAt: "2026-12-20T09:00:00.000Z",
+      updatedAt: "2026-12-20T09:00:00.000Z",
+      savedFoodId: payload.savedFoodId ?? null,
+      loggedAmount: payload.loggedAmount ?? null,
+      loggedUnit: payload.loggedUnit ?? null,
+    }));
+
+    const repo = createStubRepository({ mode: "demo", estimateMeal, createMeal });
     render(<DiaryView repository={repo} />);
     await screen.findByText("0 / 2000 kcal");
 
-    await user.type(
-      screen.getByLabelText("Quick log (text or keyboard dictation)"),
-      "sourdough toast with avocado",
-    );
-    await user.click(screen.getByRole("button", { name: "Estimate" }));
+    const input = screen.getByLabelText("Quick log (text or keyboard dictation)");
+    await user.type(input, "avocado toast");
 
-    const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent(demoMessage);
-    expect(alert).not.toHaveTextContent(/on this server/i);
-    expect(screen.getByRole("heading", { name: "Add manual meal" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Estimate" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Retry in 25s/i);
+    expect(input).toHaveValue("avocado toast");
+
+    await user.click(screen.getByRole("button", { name: "Estimate" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/timed out/i);
+    expect(input).toHaveValue("avocado toast");
+
+    await user.click(screen.getByRole("button", { name: "Estimate" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/unusable response/i);
+    expect(input).toHaveValue("avocado toast");
+
+    await user.click(screen.getByRole("button", { name: "Estimate" }));
+    expect(await screen.findByText("AI estimate")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Confirm & Save \(1\)/i }));
+    expect(await screen.findByText("320 / 2000 kcal")).toBeInTheDocument();
+    expect(createMeal).toHaveBeenCalledTimes(1);
   });
 });

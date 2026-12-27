@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiRepository } from "./data/apiRepository.ts";
 import { fetchAuthStatus, loginOwner, logoutOwner } from "./data/authClient.ts";
+import { clearDemoByokKey } from "./data/demoByokKey.ts";
+import { createDemoByokEstimationProvider } from "./data/demoByokProvider.ts";
 import { DemoRepository } from "./data/demoRepository.ts";
 import type { DataRepository } from "./data/repository.ts";
 import { DiaryView } from "./views/DiaryView.tsx";
@@ -41,6 +43,12 @@ function persistThemePreference(nextTheme: "light" | "dark"): void {
 
 const SESSION_EXPIRED_NOTICE = "Your Owner session expired. Sign in again to continue.";
 const DEMO_RESET_NOTICE = "Demo Sandbox reset to sample data.";
+
+function createDemoRepository(): DemoRepository {
+  return new DemoRepository({
+    estimationProvider: createDemoByokEstimationProvider(),
+  });
+}
 
 export function App() {
   const [sessionState, setSessionState] = useState<SessionState>("loading");
@@ -104,6 +112,7 @@ export function App() {
   const handleLogin = useCallback(async (passphrase: string) => {
     await loginOwner(passphrase);
     authCheckGenRef.current += 1;
+    clearDemoByokKey();
     setDemoRepository(null);
     setSessionNotice(null);
     setLogoutError(null);
@@ -115,7 +124,7 @@ export function App() {
 
   const handleEnterDemo = useCallback(() => {
     authCheckGenRef.current += 1;
-    setDemoRepository(new DemoRepository());
+    setDemoRepository(createDemoRepository());
     setDemoSessionKey((prev) => prev + 1);
     setSessionNotice(null);
     setLogoutError(null);
@@ -126,7 +135,7 @@ export function App() {
   }, []);
 
   const handleResetDemo = useCallback(() => {
-    setDemoRepository(new DemoRepository());
+    setDemoRepository(createDemoRepository());
     setDemoSessionKey((prev) => prev + 1);
     setLogoutError(null);
     setPendingDiaryDate(undefined);
@@ -134,12 +143,18 @@ export function App() {
   }, []);
 
   const handleExitDemo = useCallback(() => {
+    clearDemoByokKey();
     setDemoRepository(null);
     setLogoutError(null);
     setResetNotice(null);
     setSessionNotice(null);
     setPendingDiaryDate(undefined);
     setSessionState("login");
+  }, []);
+
+  const handleOpenSettings = useCallback(() => {
+    setResetNotice(null);
+    setActiveTab("settings");
   }, []);
 
   const handleOpenDiaryDate = useCallback((targetDate: string) => {
@@ -286,6 +301,7 @@ export function App() {
               onUnauthorized={scopedOnUnauthorized}
               initialDate={pendingDiaryDate}
               onConsumeInitialDate={handleConsumePendingDiaryDate}
+              onOpenSettings={isDemo ? handleOpenSettings : undefined}
             />
           ) : activeTab === "settings" ? (
             <SettingsView
