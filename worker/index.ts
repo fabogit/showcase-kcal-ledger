@@ -14,6 +14,13 @@ import {
   extractMealFieldErrors,
 } from "../shared/diary.ts";
 import {
+  ESTIMATION_MAX_CANDIDATES,
+  EstimateMealRequestSchema,
+  EstimationProviderError,
+  createEstimationProviderRegistry,
+  type EstimationProvider,
+} from "../shared/estimation.ts";
+import {
   CreateHydrationRequestSchema,
   HydrationIdSchema,
   UpdateHydrationRequestSchema,
@@ -32,7 +39,17 @@ import { isLocalHttpRequest } from "./auth/encoding.ts";
 import { claimRateLimitSlot, releaseRateLimitOnSuccess } from "./auth/rateLimit.ts";
 import { clearOwnerSession, issueOwnerSession, verifyOwnerSession } from "./auth/session.ts";
 import { createMealEntry, deleteMealEntry, getDailyDiary, updateMealEntry } from "./diary.ts";
-import { getConfiguredAuthSecrets, type AppBindings } from "./env.ts";
+import { getConfiguredAuthSecrets, getConfiguredGeminiConfig, type AppBindings } from "./env.ts";
+import { createGeminiFetchClient, type GeminiStructuredClient } from "./estimation/geminiClient.ts";
+import {
+  GEMINI_PROVIDER_ID,
+  GeminiEstimationProvider,
+  HYBRID_PROVIDER_ID,
+  HybridEstimationProvider,
+  MANUAL_PROVIDER_ID,
+  ManualFallbackProvider,
+  SavedFoodScaleOverflowError,
+} from "./estimation/providers.ts";
 import { createHydrationEntry, deleteHydrationEntry, updateHydrationEntry } from "./hydration.ts";
 import { csrfGuard } from "./middleware/csrf.ts";
 import { requireOwner } from "./middleware/requireOwner.ts";
@@ -41,7 +58,9 @@ import {
   SAVED_FOOD_DUPLICATE_NAME_ERROR,
   createSavedFood,
   deleteSavedFood,
+  findSavedFoodByNormalizedName,
   listSavedFoods,
+  listTopSavedFoods,
   updateSavedFood,
 } from "./savedFoods.ts";
 import { getOwnerSettings, upsertOwnerSettings } from "./settings.ts";
@@ -84,10 +103,38 @@ const mealBodyLimit = bodyLimit({
   onError: (c) => c.json({ error: "Request body too large" }, 413),
 });
 
+export interface CreateAppOptions {
+  readonly createGeminiClient?: (apiKey: string) => GeminiStructuredClient;
+}
+
+function mapEstimationErrorStatus(error: EstimationProviderError): 429 | 502 | 503 | 504 {
+  switch (error.code) {
+    case "missing_api_key":
+      return 503;
+    case "upstream_unavailable":
+      if (
+        error.upstreamStatus !== undefined &&
+        error.upstreamStatus >= 400 &&
+        error.upstreamStatus < 500
+      ) {
+        return 502;
+      }
+      return 503;
+    case "rate_limited":
+      return 429;
+    case "timeout":
+      return 504;
+    case "invalid_output":
+      return 502;
+  }
+}
+
 /**
  * Builds the Kcal Ledger Hono Worker application.
  */
-export function createApp(): Hono<{ Bindings: AppBindings }> {
+export function createApp(options: CreateAppOptions = {}): Hono<{ Bindings: AppBindings }> {
+  const buildGeminiClient =
+    options.createGeminiClient ?? ((apiKey: string) => createGeminiFetchClient({ apiKey }));
   const app = new Hono<{ Bindings: AppBindings }>();
 
   app.use("/api/*", secureHeaders());
@@ -457,6 +504,105 @@ export function createApp(): Hono<{ Bindings: AppBindings }> {
     }
 
     return c.json({ ok: true, id: parsedId.data });
+  });
+
+  app.post("/api/estimate", requireOwner, mealBodyLimit, async (c) => {
+    let body: unknown;
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json({ error: "Invalid JSON payload" }, 400);
+    }
+
+    const parsed = EstimateMealRequestSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json(
+        { error: parsed.error.issues[0]?.message ?? "Invalid estimation payload." },
+        400,
+      );
+    }
+
+    const startedAt = Date.now();
+    const { text, mode } = parsed.data;
+    const manualProvider = new ManualFallbackProvider();
+
+    const lazyGeminiProvider: EstimationProvider = {
+      id: GEMINI_PROVIDER_ID,
+      async estimate(request, context) {
+        const geminiConfig = getConfiguredGeminiConfig(c.env);
+        if (!geminiConfig) {
+          throw new EstimationProviderError(
+            "missing_api_key",
+            "AI estimation is not configured on this server.",
+          );
+        }
+        const candidates =
+          request.mode === "hybrid"
+            ? await listTopSavedFoods(c.env.DB, ESTIMATION_MAX_CANDIDATES)
+            : [];
+        const provider = new GeminiEstimationProvider({
+          client: buildGeminiClient(geminiConfig.apiKey),
+          model: geminiConfig.model,
+        });
+        return provider.estimate({ ...request, savedFoods: candidates }, context);
+      },
+    };
+
+    const hybridProvider = new HybridEstimationProvider({
+      manualProvider,
+      fallbackProvider: lazyGeminiProvider,
+      lookupExactSavedFood: (normalizedName) =>
+        findSavedFoodByNormalizedName(c.env.DB, normalizedName),
+    });
+
+    const registry = createEstimationProviderRegistry([
+      manualProvider,
+      lazyGeminiProvider,
+      hybridProvider,
+    ]);
+    const activeProvider =
+      registry.get(mode === "manual" ? MANUAL_PROVIDER_ID : HYBRID_PROVIDER_ID) ?? manualProvider;
+
+    try {
+      const result = await activeProvider.estimate(
+        {
+          text,
+          mode,
+          savedFoods: [],
+        },
+        { signal: c.req.raw.signal },
+      );
+      return c.json(result);
+    } catch (error) {
+      if (error instanceof SavedFoodScaleOverflowError) {
+        return c.json({ error: error.message }, 400);
+      }
+      if (error instanceof EstimationProviderError) {
+        const statusCode = mapEstimationErrorStatus(error);
+        console.error(
+          JSON.stringify({
+            event: "estimate_failed",
+            mode,
+            code: error.code,
+            statusCode,
+            latencyMs: Date.now() - startedAt,
+          }),
+        );
+        if (statusCode === 429 && error.retryAfterSeconds !== undefined) {
+          c.header("Retry-After", String(error.retryAfterSeconds));
+          return c.json(
+            {
+              error: error.message,
+              code: error.code,
+              retryAfterSeconds: error.retryAfterSeconds,
+            },
+            429,
+          );
+        }
+        return c.json({ error: error.message, code: error.code }, statusCode);
+      }
+      throw error;
+    }
   });
 
   app.all("/api/*", (c) => c.json({ error: "Not found" }, 404));

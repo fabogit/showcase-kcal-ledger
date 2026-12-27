@@ -19,7 +19,8 @@ body {
 
 button,
 input,
-select {
+select,
+textarea {
   font: inherit;
   color: inherit;
 }
@@ -585,6 +586,51 @@ html.dark .m3-radio-option:hover {
   margin: 0;
   font-size: 1.125rem;
   font-weight: 600;
+}
+
+.quick-log-textarea {
+  min-height: 76px;
+  resize: vertical;
+  width: 100%;
+}
+
+.quick-log-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.quick-log-mode {
+  min-width: 150px;
+}
+
+.estimation-preview-header {
+  flex-wrap: wrap;
+  align-items: flex-start;
+}
+
+.estimation-preview-item {
+  padding: 1rem;
+}
+
+.estimation-checkbox-row {
+  flex-wrap: wrap;
+}
+
+.estimation-checkbox-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 44px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.estimation-checkbox-label input[type="checkbox"] {
+  width: 1.125rem;
+  height: 1.125rem;
+  accent-color: var(--md-sys-color-primary);
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -4,18 +4,21 @@ export class ApiError extends Error {
   readonly status: number;
   readonly retryAfterSeconds?: number;
   readonly fieldErrors?: ApiFieldErrors;
+  readonly code?: string;
 
   constructor(
     message: string,
     status: number,
     retryAfterSeconds?: number,
     fieldErrors?: ApiFieldErrors,
+    code?: string,
   ) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.retryAfterSeconds = retryAfterSeconds;
     this.fieldErrors = fieldErrors;
+    this.code = code;
   }
 }
 
@@ -23,6 +26,7 @@ interface ErrorBody {
   error?: unknown;
   retryAfterSeconds?: unknown;
   fieldErrors?: unknown;
+  code?: unknown;
 }
 
 function parseFieldErrors(raw: unknown): ApiFieldErrors | undefined {
@@ -68,6 +72,8 @@ export async function parseErrorResponse(response: Response): Promise<ApiError> 
       : `Request failed (${response.status})`;
 
   const fieldErrors = parseFieldErrors(payload?.fieldErrors);
+  const code =
+    typeof payload?.code === "string" && payload.code.length > 0 ? payload.code : undefined;
 
-  return new ApiError(message, response.status, retryAfterSeconds, fieldErrors);
+  return new ApiError(message, response.status, retryAfterSeconds, fieldErrors, code);
 }

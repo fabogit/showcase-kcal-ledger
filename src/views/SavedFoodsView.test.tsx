@@ -108,6 +108,7 @@ function createStubRepository(overrides: Partial<DataRepository> = {}): DataRepo
       }),
     ),
     deleteSavedFood: vi.fn<DataRepository["deleteSavedFood"]>(async () => undefined),
+    estimateMeal: vi.fn<DataRepository["estimateMeal"]>(),
     ...overrides,
   };
 }

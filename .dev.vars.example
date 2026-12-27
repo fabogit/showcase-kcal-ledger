@@ -5,3 +5,9 @@
 #   wrangler secret put SESSION_SECRET
 OWNER_PASSPHRASE_HASH=
 SESSION_SECRET=
+
+# Optional: Gemini API configuration for POST /api/estimate (never commit real keys)
+# Production:
+#   wrangler secret put GEMINI_API_KEY
+# GEMINI_API_KEY=
+# GEMINI_MODEL=gemini-3.5-flash-lite

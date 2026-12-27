@@ -4,6 +4,7 @@ import type {
   MealEntry,
   UpdateMealRequest,
 } from "../../shared/diary.ts";
+import type { EstimateMealRequest, EstimationResponse } from "../../shared/estimation.ts";
 import type {
   CreateHydrationRequest,
   HydrationEntry,
@@ -38,4 +39,5 @@ export interface DataRepository {
   createSavedFood(input: CreateSavedFoodRequest): Promise<SavedFood>;
   updateSavedFood(id: string, input: UpdateSavedFoodRequest): Promise<SavedFood>;
   deleteSavedFood(id: string): Promise<void>;
+  estimateMeal(input: EstimateMealRequest, signal?: AbortSignal): Promise<EstimationResponse>;
 }
