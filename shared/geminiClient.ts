@@ -29,11 +29,11 @@ export interface CreateGeminiFetchClientOptions {
 }
 
 const MAX_RETRY_AFTER_SECONDS = 3600;
-const VISIBLE_ASCII_KEY_PATTERN = /^[\x21-\x7E]+$/;
 const DEFAULT_MISSING_API_KEY_MESSAGE = "AI estimation is not configured on this server.";
 const OVERSIZED_RESPONSE_MESSAGE = "AI estimation returned an oversized response.";
 const GEMINI_RESPONSE_SCHEMA = buildGeminiEstimationJsonSchema();
 
+export const VISIBLE_ASCII_KEY_PATTERN = /^[\x21-\x7E]+$/;
 export const MAX_GEMINI_RESPONSE_BYTES = 512 * 1024;
 export const MAX_GEMINI_API_KEY_LENGTH = 256;
 
@@ -53,6 +53,9 @@ function parseRetryAfterSeconds(headerValue: string | null): number | undefined 
 }
 
 function isErrorWithName(error: unknown, name: string): boolean {
+  if (typeof DOMException !== "undefined" && error instanceof DOMException) {
+    return error.name === name;
+  }
   return error instanceof Error && error.name === name;
 }
 
@@ -104,7 +107,7 @@ async function readBoundedResponseText(response: Response, maxBytes: number): Pr
     if (/^\d+$/.test(trimmedLength)) {
       const declaredBytes = Number.parseInt(trimmedLength, 10);
       if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
-        void response.body?.cancel().catch(() => undefined);
+        await response.body?.cancel().catch(() => undefined);
         throw new EstimationProviderError("invalid_output", OVERSIZED_RESPONSE_MESSAGE);
       }
     }
@@ -210,7 +213,7 @@ export function createGeminiFetchClient(
         }
 
         if (!response.ok) {
-          void response.body?.cancel().catch(() => undefined);
+          await response.body?.cancel().catch(() => undefined);
           if (response.status === 429) {
             throw new EstimationProviderError(
               "rate_limited",
@@ -235,14 +238,12 @@ export function createGeminiFetchClient(
           );
         }
 
+        const rawText = await readBoundedResponseText(response, maxResponseBytes);
+
         let payload: unknown;
         try {
-          const rawText = await readBoundedResponseText(response, maxResponseBytes);
           payload = JSON.parse(rawText);
-        } catch (parseError: unknown) {
-          if (parseError instanceof EstimationProviderError) {
-            throw parseError;
-          }
+        } catch {
           throw new EstimationProviderError(
             "invalid_output",
             "AI estimation returned an invalid response.",

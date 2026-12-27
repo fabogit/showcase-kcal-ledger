@@ -689,7 +689,9 @@ export function SettingsView({
                 autoCorrect="off"
                 spellCheck={false}
                 aria-invalid={Boolean(byokError) || undefined}
-                aria-describedby={byokError ? "demo-byok-key-error" : "demo-byok-key-hint"}
+                aria-describedby={
+                  byokError ? "demo-byok-key-hint demo-byok-key-error" : "demo-byok-key-hint"
+                }
               />
               <button
                 type="button"

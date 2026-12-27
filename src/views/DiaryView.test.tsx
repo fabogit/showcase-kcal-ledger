@@ -1557,6 +1557,44 @@ describe("DiaryView UI seam", () => {
     expect(screen.queryByRole("button", { name: "Open Settings" })).not.toBeInTheDocument();
   });
 
+  it("clears stale Open Settings CTA on empty validation submit and when switching to manual mode", async () => {
+    const user = userEvent.setup();
+    const onOpenSettings = vi.fn<() => void>();
+    const repo = createStubRepository({
+      mode: "demo",
+      estimateMeal: vi
+        .fn<DataRepository["estimateMeal"]>()
+        .mockRejectedValue(
+          new ApiError("Missing Demo key.", 503, undefined, undefined, "missing_api_key"),
+        ),
+    });
+
+    render(<DiaryView repository={repo} onOpenSettings={onOpenSettings} />);
+    await screen.findByText("0 / 2000 kcal");
+
+    const quickLogInput = screen.getByLabelText("Quick log (text or keyboard dictation)");
+    await user.type(quickLogInput, "omelette");
+    await user.click(screen.getByRole("button", { name: "Estimate" }));
+    expect(await screen.findByRole("button", { name: "Open Settings" })).toBeInTheDocument();
+
+    // Clearing text and submitting empty must NOT retain the stale Open Settings button
+    await user.clear(quickLogInput);
+    await user.click(screen.getByRole("button", { name: "Estimate" }));
+    const validationAlert = await screen.findByRole("alert");
+    expect(validationAlert).toHaveTextContent("Describe what you ate or drank before estimating.");
+    expect(screen.queryByRole("button", { name: "Open Settings" })).not.toBeInTheDocument();
+
+    // Trigger missing_api_key again, then switch to manual mode and submit directly
+    await user.type(quickLogInput, "toast");
+    await user.click(screen.getByRole("button", { name: "Estimate" }));
+    expect(await screen.findByRole("button", { name: "Open Settings" })).toBeInTheDocument();
+
+    await user.selectOptions(screen.getByLabelText("Estimation mode"), "manual");
+    await user.click(screen.getByRole("button", { name: "Add manually" }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Open Settings" })).not.toBeInTheDocument();
+  });
+
   it("handles Demo 429, 504, and 502 invalid_output without losing quickLogText and supports Preview & Confirm", async () => {
     const user = userEvent.setup();
     const estimateMeal = vi

@@ -1,4 +1,4 @@
-import { MAX_GEMINI_API_KEY_LENGTH } from "../../shared/geminiClient.ts";
+import { MAX_GEMINI_API_KEY_LENGTH, VISIBLE_ASCII_KEY_PATTERN } from "../../shared/geminiClient.ts";
 
 export const DEMO_BYOK_STORAGE_KEY = "kcal_ledger_demo_gemini_key";
 export const DEMO_BYOK_KEY_MAX_LENGTH = MAX_GEMINI_API_KEY_LENGTH;
@@ -17,8 +17,6 @@ export type DemoByokKeyValidationResult =
 export type SaveDemoByokKeyResult =
   | { readonly ok: true; readonly persistence: "session" | "memory" }
   | { readonly ok: false; readonly error: string };
-
-const VISIBLE_ASCII_KEY_PATTERN = /^[\x21-\x7E]+$/;
 
 let memoryFallbackKey: string | null = null;
 let usingMemoryFallback = false;

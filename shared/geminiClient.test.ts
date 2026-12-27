@@ -167,6 +167,69 @@ describe("shared/geminiClient", () => {
     await expect(timeoutPromise).rejects.toMatchObject({ code: "timeout" });
   });
 
+  it("propagates mid-stream caller abort and mid-stream TimeoutError without wrapping as invalid_output", async () => {
+    const midStreamReason = new Error("aborted mid-stream");
+    const callerController = new AbortController();
+
+    const midAbortClient = createGeminiFetchClient({
+      apiKey: "valid-key",
+      timeoutMs: 10_000,
+      fetchImpl: async (_url, init) => {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('{"status":"com'));
+            init?.signal?.addEventListener("abort", () => {
+              controller.error(init.signal?.reason ?? new DOMException("Aborted", "AbortError"));
+            });
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      },
+    });
+
+    const abortPromise = midAbortClient.generateJson({
+      model: DEFAULT_GEMINI_MODEL,
+      systemInstruction: "sys",
+      input: "user",
+      signal: callerController.signal,
+    });
+    await Promise.resolve();
+    callerController.abort(midStreamReason);
+    await expect(abortPromise).rejects.toBe(midStreamReason);
+
+    vi.useFakeTimers();
+    const midTimeoutClient = createGeminiFetchClient({
+      apiKey: "valid-key",
+      timeoutMs: 50,
+      fetchImpl: async (_url, init) => {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('{"status":"com'));
+            init?.signal?.addEventListener("abort", () => {
+              controller.error(init.signal?.reason ?? new Error("Timeout"));
+            });
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      },
+    });
+
+    const timeoutPromise = midTimeoutClient.generateJson({
+      model: DEFAULT_GEMINI_MODEL,
+      systemInstruction: "sys",
+      input: "user",
+    });
+    await Promise.resolve();
+    vi.advanceTimersByTime(60);
+    await expect(timeoutPromise).rejects.toMatchObject({ code: "timeout" });
+  });
+
   it("enforces 512 KiB response body cap via Content-Length, streaming chunks, and text fallback", async () => {
     const cancelSpy = vi.fn<() => Promise<void>>(async () => undefined);
 

@@ -492,16 +492,32 @@ describe("DemoRepository seam", () => {
       abortEdgeRepo.estimateMeal({ text: "timeout-case", mode: "ai_only" }),
     ).rejects.toMatchObject({ status: 504, code: "timeout" });
 
-    // Lazy buildSavedFoodList("") check: NOT called on hybrid exact hit, overflow, or ai_only.
+    // Lazy buildSavedFoodList("") check: NOT called on hybrid exact hit, overflow, manual, or ai_only.
+    const aiOnlyStubRepo = makeRepo({
+      estimationProvider: {
+        id: "stub_ai",
+        async estimate(req) {
+          return {
+            items: [],
+            waterMl: 0,
+            providerId: "stub_ai",
+            inferredMealSlot: null,
+            rawInput: req.text,
+            fallbackSuggested: false,
+          };
+        },
+      },
+    });
     const buildListSpy = vi.spyOn(
-      repo as unknown as { buildSavedFoodList: (q: string) => unknown[] },
+      aiOnlyStubRepo as unknown as { buildSavedFoodList: (q: string) => unknown[] },
       "buildSavedFoodList",
     );
-    await repo.estimateMeal({ text: "50g rolled oats", mode: "hybrid" });
+    await aiOnlyStubRepo.estimateMeal({ text: "50g rolled oats", mode: "hybrid" });
     await expect(
-      repo.estimateMeal({ text: "50000g rolled oats", mode: "hybrid" }),
+      aiOnlyStubRepo.estimateMeal({ text: "50000g rolled oats", mode: "hybrid" }),
     ).rejects.toMatchObject({ status: 400 });
-    await repo.estimateMeal({ text: "toast", mode: "manual" });
+    await aiOnlyStubRepo.estimateMeal({ text: "toast", mode: "manual" });
+    await aiOnlyStubRepo.estimateMeal({ text: "50g rolled oats", mode: "ai_only" });
     expect(buildListSpy).not.toHaveBeenCalled();
     buildListSpy.mockRestore();
 

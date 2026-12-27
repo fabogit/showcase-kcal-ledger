@@ -454,6 +454,7 @@ describe("SettingsView seam", () => {
     await user.type(keyInput, "   ");
     await user.click(screen.getByRole("button", { name: "Save key" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Enter a Gemini API key.");
+    expect(keyInput).toHaveAttribute("aria-describedby", "demo-byok-key-hint demo-byok-key-error");
     expect(updateSettingsSpy).not.toHaveBeenCalled();
 
     // Show/Hide toggle works with aria-pressed and resets to hidden on Save

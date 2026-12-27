@@ -1022,6 +1022,7 @@ export function DiaryView({
     // Amendment #6: manual mode opens MealForm directly with zero network call.
     if (quickLogMode === "manual") {
       setEstimateError(null);
+      setEstimateNeedsSettings(false);
       setEstimateEmptyNotice(false);
       setEstimationPreview(null);
       openManualFormWithRawText(quickLogText);
@@ -1031,6 +1032,7 @@ export function DiaryView({
     const trimmed = quickLogText.trim();
     if (!trimmed) {
       setEstimateError("Describe what you ate or drank before estimating.");
+      setEstimateNeedsSettings(false);
       setEstimateEmptyNotice(false);
       return;
     }
