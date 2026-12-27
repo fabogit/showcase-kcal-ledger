@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import type { SavedFoodCandidate } from "../../shared/estimation.ts";
+import type { SavedFoodCandidate } from "./estimation.ts";
 import { matchSavedFoodCandidate, parseSavedFoodQuery } from "./savedFoodMatcher.ts";
 
 const OATS: SavedFoodCandidate = {
@@ -58,7 +58,7 @@ const OLIVE_OIL: SavedFoodCandidate = {
   fatG: 100,
 };
 
-describe("worker/estimation/savedFoodMatcher", () => {
+describe("shared/savedFoodMatcher", () => {
   it("parses bare names, prefix/suffix unit quantities, and rejects composite inputs (EN + IT)", () => {
     expect(parseSavedFoodQuery("  Caffè  ")).toEqual({
       normalizedName: "caffe",

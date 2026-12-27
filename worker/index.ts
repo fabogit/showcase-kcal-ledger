@@ -20,6 +20,7 @@ import {
   createEstimationProviderRegistry,
   type EstimationProvider,
 } from "../shared/estimation.ts";
+import { mapEstimationErrorStatus } from "../shared/estimationProviders.ts";
 import {
   CreateHydrationRequestSchema,
   HydrationIdSchema,
@@ -105,28 +106,6 @@ const mealBodyLimit = bodyLimit({
 
 export interface CreateAppOptions {
   readonly createGeminiClient?: (apiKey: string) => GeminiStructuredClient;
-}
-
-function mapEstimationErrorStatus(error: EstimationProviderError): 429 | 502 | 503 | 504 {
-  switch (error.code) {
-    case "missing_api_key":
-      return 503;
-    case "upstream_unavailable":
-      if (
-        error.upstreamStatus !== undefined &&
-        error.upstreamStatus >= 400 &&
-        error.upstreamStatus < 500
-      ) {
-        return 502;
-      }
-      return 503;
-    case "rate_limited":
-      return 429;
-    case "timeout":
-      return 504;
-    case "invalid_output":
-      return 502;
-  }
 }
 
 /**

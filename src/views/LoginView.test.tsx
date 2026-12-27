@@ -5,10 +5,15 @@ import { AuthApiError } from "../data/authClient.ts";
 import { LoginView } from "./LoginView.tsx";
 
 describe("LoginView seam", () => {
-  it("renders Kcal Ledger heading, Passphrase unlock form, visibility toggle, and disabled Demo Sandbox CTA", async () => {
+  it("renders Kcal Ledger heading, Passphrase unlock form, visibility toggle, and enabled Demo Sandbox CTA", async () => {
     const user = userEvent.setup();
+    const onEnterDemo = vi.fn<() => void>();
     render(
-      <LoginView configured={true} onLogin={vi.fn<(passphrase: string) => Promise<void>>()} />,
+      <LoginView
+        configured={true}
+        onLogin={vi.fn<(passphrase: string) => Promise<void>>()}
+        onEnterDemo={onEnterDemo}
+      />,
     );
 
     expect(screen.getByRole("heading", { name: "Kcal Ledger" })).toBeInTheDocument();
@@ -26,14 +31,20 @@ describe("LoginView seam", () => {
       "true",
     );
 
-    const demoButton = screen.getByRole("button", { name: "Explore Demo Sandbox" });
-    expect(demoButton).toBeDisabled();
-    expect(screen.getByText(/Demo Sandbox unlocks in Milestone M4/i)).toBeInTheDocument();
+    const demoButton = screen.getByRole("button", { name: "Enter Demo Sandbox" });
+    expect(demoButton).toBeEnabled();
+    await user.click(demoButton);
+    expect(onEnterDemo).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/Runs strictly in memory with sample data/i)).toBeInTheDocument();
   });
 
-  it("shows unconfigured-secrets warning and disables unlock form when configured=false", () => {
+  it("shows unconfigured-secrets warning, disables unlock form, and keeps Demo Sandbox enabled when configured=false", () => {
     render(
-      <LoginView configured={false} onLogin={vi.fn<(passphrase: string) => Promise<void>>()} />,
+      <LoginView
+        configured={false}
+        onLogin={vi.fn<(passphrase: string) => Promise<void>>()}
+        onEnterDemo={vi.fn<() => void>()}
+      />,
     );
 
     const alert = screen.getByRole("alert");
@@ -41,6 +52,47 @@ describe("LoginView seam", () => {
     expect(alert).toHaveTextContent("SESSION_SECRET");
     expect(screen.getByLabelText("Owner passphrase")).toBeDisabled();
     expect(screen.getByRole("button", { name: "Unlock ledger" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Enter Demo Sandbox" })).toBeEnabled();
+  });
+
+  it("keeps Enter Demo Sandbox enabled when statusError is present and disables it only while login is submitting", async () => {
+    const user = userEvent.setup();
+    let resolveLogin: (() => void) | undefined;
+    const onLogin = vi.fn<(passphrase: string) => Promise<void>>(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveLogin = resolve;
+        }),
+    );
+
+    const { rerender } = render(
+      <LoginView
+        configured={true}
+        statusError="Unable to reach the server."
+        onLogin={onLogin}
+        onEnterDemo={vi.fn<() => void>()}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: "Unlock ledger" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Enter Demo Sandbox" })).toBeEnabled();
+
+    rerender(
+      <LoginView
+        configured={true}
+        statusError={null}
+        onLogin={onLogin}
+        onEnterDemo={vi.fn<() => void>()}
+      />,
+    );
+
+    await user.type(screen.getByLabelText("Owner passphrase"), "valid-passphrase-16chars");
+    await user.click(screen.getByRole("button", { name: "Unlock ledger" }));
+
+    expect(screen.getByRole("button", { name: "Enter Demo Sandbox" })).toBeDisabled();
+    resolveLogin?.();
+    await screen.findByRole("button", { name: "Enter Demo Sandbox" });
+    expect(screen.getByRole("button", { name: "Enter Demo Sandbox" })).toBeEnabled();
   });
 
   it("displays accessible error alerts for invalid passphrase (401) and rate-limit lockout (429)", async () => {
@@ -55,7 +107,7 @@ describe("LoginView seam", () => {
         new AuthApiError("Too many failed attempts. Try again later.", 429, 1),
       );
 
-    render(<LoginView configured={true} onLogin={onLogin} />);
+    render(<LoginView configured={true} onLogin={onLogin} onEnterDemo={vi.fn<() => void>()} />);
 
     const input = screen.getByLabelText("Owner passphrase");
     const submit = screen.getByRole("button", { name: "Unlock ledger" });
@@ -85,6 +137,7 @@ describe("LoginView seam", () => {
         configured={true}
         sessionNotice="Your Owner session expired. Sign in again to continue."
         onLogin={vi.fn<(passphrase: string) => Promise<void>>()}
+        onEnterDemo={vi.fn<() => void>()}
       />,
     );
 

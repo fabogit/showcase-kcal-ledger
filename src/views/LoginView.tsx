@@ -7,6 +7,7 @@ export interface LoginViewProps {
   sessionNotice?: string | null;
   onRetryStatus?: () => void;
   onLogin: (passphrase: string) => Promise<void>;
+  onEnterDemo: () => void;
 }
 
 function formatLoginError(error: unknown): string {
@@ -29,6 +30,7 @@ export function LoginView({
   sessionNotice = null,
   onRetryStatus,
   onLogin,
+  onEnterDemo,
 }: LoginViewProps) {
   const [passphrase, setPassphrase] = useState("");
   const [showPassphrase, setShowPassphrase] = useState(false);
@@ -141,12 +143,17 @@ export function LoginView({
         <hr className="m3-divider" />
 
         <div className="stack-sm">
-          <button type="button" className="m3-btn-tonal" disabled>
-            Explore Demo Sandbox
+          <button
+            type="button"
+            className="m3-btn-tonal"
+            disabled={submitting}
+            onClick={onEnterDemo}
+          >
+            Enter Demo Sandbox
           </button>
           <p className="muted-text">
-            Demo Sandbox unlocks in Milestone M4. It will run strictly in memory with zero access to
-            the Owner ledger.
+            Runs strictly in memory with sample data. No credentials required and zero access to the
+            Owner ledger.
           </p>
         </div>
       </section>

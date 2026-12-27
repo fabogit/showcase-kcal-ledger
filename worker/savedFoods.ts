@@ -2,6 +2,7 @@ import { and, asc, desc, eq, getTableColumns, ne, sql } from "drizzle-orm";
 import { canonicalizeIsoDateTime } from "../shared/primitives.ts";
 import {
   DEFAULT_SERVING_AMOUNT_REQUIRED_ERROR,
+  SAVED_FOOD_DUPLICATE_NAME_ERROR,
   SavedFoodListItemSchema,
   SavedFoodSchema,
   normalizeCreateSavedFoodPayload,
@@ -16,7 +17,7 @@ import { createDb } from "./db/client.ts";
 import { isCheckConstraintError, isUniqueConstraintError } from "./db/errors.ts";
 import { mealEntries, savedFoods } from "./db/schema.ts";
 
-export const SAVED_FOOD_DUPLICATE_NAME_ERROR = "A Saved Food with this name already exists.";
+export { SAVED_FOOD_DUPLICATE_NAME_ERROR };
 
 function escapeLikePattern(value: string): string {
   return value.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_");

@@ -385,4 +385,20 @@ describe("SettingsView seam", () => {
     );
     expect(screen.getByRole("button", { name: "Logging out..." })).toBeDisabled();
   });
+
+  it("renders Demo Sandbox exit card without Owner session copy when repository.mode is demo", async () => {
+    const user = userEvent.setup();
+    const onExit = vi.fn<() => void>();
+    const demoRepo = createStubRepository({ mode: "demo" });
+
+    render(<SettingsView repository={demoRepo} loggingOut={false} onLogout={onExit} />);
+
+    expect(await screen.findByRole("heading", { name: "Demo Sandbox" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Owner Session" })).not.toBeInTheDocument();
+    expect(screen.getByText(/No Owner session cookies are touched/i)).toBeInTheDocument();
+
+    const exitButton = screen.getByRole("button", { name: "Exit Demo" });
+    await user.click(exitButton);
+    expect(onExit).toHaveBeenCalledTimes(1);
+  });
 });
