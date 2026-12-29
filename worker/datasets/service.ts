@@ -145,7 +145,7 @@ export async function executePublicDatasetSearch(
     }
   }
 
-  if (warnings.length > 0) {
+  if (succeededCount > 0 && warnings.length > 0) {
     console.warn(
       JSON.stringify({
         event: "public_food_search_partial_warning",

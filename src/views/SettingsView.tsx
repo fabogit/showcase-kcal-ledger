@@ -639,14 +639,16 @@ export function SettingsView({
                 aria-describedby="settings-public-datasets-desc"
                 onChange={(event) => updateField("enablePublicDatasets", event.target.checked)}
               />
-              <label htmlFor="settings-public-datasets" className="stack-xs">
-                <strong>Enable public nutrition database lookups</strong>
+              <div className="stack-xs">
+                <label htmlFor="settings-public-datasets">
+                  <strong>Enable public nutrition database lookups</strong>
+                </label>
                 <span id="settings-public-datasets-desc" className="muted-text">
                   {repository.mode === "demo"
                     ? "Off by default. When enabled in Demo Sandbox, searches run strictly against a curated in-memory sample dataset with zero external requests."
                     : "Off by default. When enabled, searches you trigger in Saved Foods or Preview & Confirm send the food query to Open Food Facts (and USDA FoodData Central when configured on this server). Existing logged meals and Saved Foods are never changed automatically."}
                 </span>
-              </label>
+              </div>
             </div>
             {fieldErrors.enablePublicDatasets ? (
               <span className="field-error" role="alert">

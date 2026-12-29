@@ -762,4 +762,30 @@ describe("SavedFoodsView UI seam", () => {
     unmount();
     expect(capturedSignal?.aborted).toBe(true);
   });
+
+  it("aborts an active public dataset search when clicking Close on PublicFoodSearchPanel", async () => {
+    const user = userEvent.setup();
+    let capturedSignal: AbortSignal | undefined;
+    const pending = createDeferred<Awaited<ReturnType<DataRepository["searchPublicFoods"]>>>();
+    const repo = createStubRepository({
+      getSettings: vi.fn<DataRepository["getSettings"]>(async () => ({
+        ...DEFAULT_USER_SETTINGS,
+        enablePublicDatasets: true,
+      })),
+      searchPublicFoods: vi.fn<DataRepository["searchPublicFoods"]>((_input, signal) => {
+        capturedSignal = signal;
+        return pending.promise;
+      }),
+    });
+
+    render(<SavedFoodsView repository={repo} />);
+    await screen.findByRole("button", { name: "Import from public database" });
+    await user.click(screen.getByRole("button", { name: "Import from public database" }));
+    await user.type(screen.getByLabelText("Food name or barcode"), "milk");
+    await user.click(screen.getByRole("button", { name: "Search" }));
+    expect(capturedSignal?.aborted).toBe(false);
+
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    expect(capturedSignal?.aborted).toBe(true);
+  });
 });

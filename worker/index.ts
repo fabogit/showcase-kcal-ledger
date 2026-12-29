@@ -611,6 +611,7 @@ export function createApp(options: CreateAppOptions = {}): Hono<{ Bindings: AppB
         return c.json({ error: error.message, code: error.code }, statusCode);
       }
       if (c.req.raw.signal.aborted) {
+        // 499 (Client Closed Request) is outside Hono's StatusCode union; avoid casts.
         return new Response(null, { status: 499 });
       }
       throw error;

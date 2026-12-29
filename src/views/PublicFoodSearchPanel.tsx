@@ -23,7 +23,7 @@ export interface PublicFoodSearchPanelProps {
 
 /**
  * Shared public nutrition dataset search panel usable inside both SavedFoodsView
- * and EstimationPreview. Intentionally renders <div role="search"> instead of <form>
+ * and EstimationPreview. Intentionally renders <section aria-label={title}> instead of <form>
  * so it can mount safely inside EstimationPreview's outer <form> without illegal nesting.
  */
 export function PublicFoodSearchPanel({

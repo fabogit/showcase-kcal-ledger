@@ -954,7 +954,7 @@ describe("Worker HTTP boundary seam", () => {
       expect(badRes.status, `expected 400 for query string ${qs}`).toBe(400);
     }
 
-    const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     const partialRes = await datasetApp.fetch(
       new Request(
         "https://kcal-ledger.example.workers.dev/api/public-foods/search?q=secret-oat-query",
@@ -974,7 +974,9 @@ describe("Worker HTTP boundary seam", () => {
     expect(partialBody.items).toHaveLength(1);
     expect(partialBody.sourcesQueried).toEqual(["open_food_facts", "usda_fdc"]);
     expect(partialBody.warnings).toMatchObject([{ provider: "usda_fdc", code: "timeout" }]);
-    expect(JSON.stringify(infoSpy.mock.calls)).not.toContain("secret-oat-query");
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(warnSpy.mock.calls)).toContain("public_food_search_partial_warning");
+    expect(JSON.stringify(warnSpy.mock.calls)).not.toContain("secret-oat-query");
 
     expect(
       (dbHandle.rawDb.prepare("SELECT COUNT(*) AS c FROM saved_foods").get() as { c: number }).c,
@@ -1000,7 +1002,8 @@ describe("Worker HTTP boundary seam", () => {
       code: "provider_not_configured",
     });
 
-    vi.spyOn(console, "error").mockImplementation(() => {});
+    warnSpy.mockClear();
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     activeAdapters = [
       {
         id: "open_food_facts",
@@ -1016,9 +1019,12 @@ describe("Worker HTTP boundary seam", () => {
       },
     ];
     const rateRes = await datasetApp.fetch(
-      new Request("https://kcal-ledger.example.workers.dev/api/public-foods/search?q=oats", {
-        headers: { Cookie: `${SESSION_COOKIE_NAME}=${cookieVal}` },
-      }),
+      new Request(
+        "https://kcal-ledger.example.workers.dev/api/public-foods/search?q=secret-rate-query",
+        {
+          headers: { Cookie: `${SESSION_COOKIE_NAME}=${cookieVal}` },
+        },
+      ),
       createEnv(),
     );
     expect(rateRes.status).toBe(429);
@@ -1027,6 +1033,10 @@ describe("Worker HTTP boundary seam", () => {
       code: "rate_limited",
       retryAfterSeconds: 60,
     });
+    expect(warnSpy).not.toHaveBeenCalled();
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(errorSpy.mock.calls)).toContain("public_food_search_failed");
+    expect(JSON.stringify(errorSpy.mock.calls)).not.toContain("secret-rate-query");
   });
 
   async function loginAndGetCookie(): Promise<string> {
