@@ -41,6 +41,7 @@ interface SettingsFormState {
   dailyWaterTargetMl: string;
   timezone: string;
   defaultEstimationMode: EstimationMode;
+  enablePublicDatasets: boolean;
 }
 
 const ESTIMATION_MODE_OPTIONS: ReadonlyArray<{
@@ -131,6 +132,7 @@ function settingsToFormState(settings: UserSettings): SettingsFormState {
     dailyWaterTargetMl: String(settings.dailyWaterTargetMl),
     timezone: settings.timezone,
     defaultEstimationMode: settings.defaultEstimationMode,
+    enablePublicDatasets: settings.enablePublicDatasets,
   };
 }
 
@@ -339,6 +341,7 @@ export function SettingsView({
       dailyWaterTargetMl: parsedWater.value as number,
       timezone: form.timezone,
       defaultEstimationMode: form.defaultEstimationMode,
+      enablePublicDatasets: form.enablePublicDatasets,
     };
 
     const schemaResult = UpdateSettingsRequestSchema.safeParse(candidatePayload);
@@ -617,6 +620,37 @@ export function SettingsView({
             {fieldErrors.defaultEstimationMode ? (
               <span id="settings-mode-error" className="field-error" role="alert">
                 {fieldErrors.defaultEstimationMode}
+              </span>
+            ) : null}
+          </fieldset>
+
+          <hr className="m3-divider" />
+
+          <fieldset className="m3-fieldset" disabled={saving}>
+            <legend className="field-label">Public Nutrition Datasets</legend>
+            <div className="m3-switch-row">
+              <input
+                id="settings-public-datasets"
+                name="enablePublicDatasets"
+                type="checkbox"
+                role="switch"
+                checked={form.enablePublicDatasets}
+                aria-checked={form.enablePublicDatasets}
+                aria-describedby="settings-public-datasets-desc"
+                onChange={(event) => updateField("enablePublicDatasets", event.target.checked)}
+              />
+              <label htmlFor="settings-public-datasets" className="stack-xs">
+                <strong>Enable public nutrition database lookups</strong>
+                <span id="settings-public-datasets-desc" className="muted-text">
+                  {repository.mode === "demo"
+                    ? "Off by default. When enabled in Demo Sandbox, searches run strictly against a curated in-memory sample dataset with zero external requests."
+                    : "Off by default. When enabled, searches you trigger in Saved Foods or Preview & Confirm send the food query to Open Food Facts (and USDA FoodData Central when configured on this server). Existing logged meals and Saved Foods are never changed automatically."}
+                </span>
+              </label>
+            </div>
+            {fieldErrors.enablePublicDatasets ? (
+              <span className="field-error" role="alert">
+                {fieldErrors.enablePublicDatasets}
               </span>
             ) : null}
           </fieldset>

@@ -830,8 +830,54 @@ describe("createTestD1Database multi-migration and RETURNING metadata seam", () 
         logged_amount: null,
         logged_unit: null,
       });
+
+      legacyDb
+        .prepare(
+          `INSERT INTO user_settings (
+             id, daily_kcal_target, daily_protein_target_g, daily_carbs_target_g,
+             daily_fat_target_g, daily_water_target_ml, timezone,
+             default_estimation_mode, updated_at
+           ) VALUES (1, 2000, 150, 220, 70, 2000, 'UTC', 'hybrid', '2026-06-14T12:00:00.000Z')`,
+        )
+        .run();
+
+      legacyDb.exec(
+        readFileSync(resolve(migrationsDir, "0005_public_datasets_setting.sql"), "utf8"),
+      );
+      const settingsRow = legacyDb
+        .prepare("SELECT enable_public_datasets FROM user_settings WHERE id = 1")
+        .get() as { enable_public_datasets: number };
+      expect(settingsRow.enable_public_datasets).toBe(0);
     } finally {
       legacyDb.close();
     }
+  });
+
+  it("enforces CHECK constraints on user_settings.enable_public_datasets (integer 0 or 1 only)", async () => {
+    const insertSql = `INSERT INTO user_settings (
+      id, daily_kcal_target, daily_protein_target_g, daily_carbs_target_g,
+      daily_fat_target_g, daily_water_target_ml, timezone,
+      default_estimation_mode, updated_at, enable_public_datasets
+    ) VALUES (1, 2000, 150, 220, 70, 2000, 'UTC', 'hybrid', '2026-06-15T12:00:00.000Z', ?)`;
+
+    for (const invalid of [2, -1, 0.5, "true", "1.5"]) {
+      await expect(
+        handle.db.prepare(insertSql).bind(invalid).run(),
+        `expected invalid enable_public_datasets=${String(invalid)} to fail CHECK`,
+      ).rejects.toThrow(/CHECK constraint failed/i);
+    }
+    await expect(handle.db.prepare(insertSql).bind(null).run()).rejects.toThrow(
+      /NOT NULL constraint failed/i,
+    );
+
+    // Note: in non-STRICT SQLite tables, INTEGER column affinity coerces numeric text '1'
+    // to integer 1 before evaluating typeof(...) = 'integer'.
+    await handle.db.prepare(insertSql).bind("1").run();
+    const stored = await handle.db
+      .prepare(
+        "SELECT enable_public_datasets, typeof(enable_public_datasets) AS col_type FROM user_settings WHERE id = 1",
+      )
+      .first<{ enable_public_datasets: number; col_type: string }>();
+    expect(stored).toEqual({ enable_public_datasets: 1, col_type: "integer" });
   });
 });

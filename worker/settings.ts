@@ -72,6 +72,17 @@ function sanitizeEstimationMode(value: unknown): UserSettings["defaultEstimation
   return DEFAULT_USER_SETTINGS.defaultEstimationMode;
 }
 
+function sanitizeBooleanFlag(value: unknown, field: string, fallback: boolean): boolean {
+  if (value === 0) {
+    return false;
+  }
+  if (value === 1) {
+    return true;
+  }
+  warnCorruptedField(field, fallback ? 1 : 0);
+  return fallback;
+}
+
 const ISO_DATETIME_SCHEMA = z.iso.datetime();
 
 function sanitizeUpdatedAt(value: unknown): string | null {
@@ -126,6 +137,11 @@ export function sanitizeUserSettingsRow(row: Record<string, unknown>): UserSetti
     ),
     timezone: sanitizeTimeZone(row.timezone),
     defaultEstimationMode: sanitizeEstimationMode(row.defaultEstimationMode),
+    enablePublicDatasets: sanitizeBooleanFlag(
+      row.enablePublicDatasets,
+      "enable_public_datasets",
+      DEFAULT_USER_SETTINGS.enablePublicDatasets,
+    ),
     updatedAt: sanitizeUpdatedAt(row.updatedAt),
   };
 }
@@ -158,6 +174,7 @@ export async function upsertOwnerSettings(
     dailyWaterTargetMl: normalized.dailyWaterTargetMl,
     timezone: normalized.timezone,
     defaultEstimationMode: normalized.defaultEstimationMode,
+    enablePublicDatasets: normalized.enablePublicDatasets ? 1 : 0,
     updatedAt: nowIso,
   };
 

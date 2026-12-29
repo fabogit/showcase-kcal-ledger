@@ -221,6 +221,7 @@ describe("Worker diary and manual meals HTTP boundary seam", () => {
           dailyWaterTargetMl: 2500,
           timezone: "Europe/Rome",
           defaultEstimationMode: "hybrid",
+          enablePublicDatasets: false,
         }),
       }),
       createEnv(),

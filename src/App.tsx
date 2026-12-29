@@ -301,7 +301,7 @@ export function App() {
               onUnauthorized={scopedOnUnauthorized}
               initialDate={pendingDiaryDate}
               onConsumeInitialDate={handleConsumePendingDiaryDate}
-              onOpenSettings={isDemo ? handleOpenSettings : undefined}
+              onOpenSettings={handleOpenSettings}
             />
           ) : activeTab === "settings" ? (
             <SettingsView
@@ -315,6 +315,7 @@ export function App() {
               repository={activeRepository}
               onUnauthorized={scopedOnUnauthorized}
               onOpenDiary={handleOpenDiaryDate}
+              onOpenSettings={handleOpenSettings}
             />
           )}
         </div>

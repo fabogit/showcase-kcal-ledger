@@ -69,6 +69,7 @@ function createStubRepository(overrides: Partial<DataRepository> = {}): DataRepo
     updateSavedFood: vi.fn<DataRepository["updateSavedFood"]>(),
     deleteSavedFood: vi.fn<DataRepository["deleteSavedFood"]>(),
     estimateMeal: vi.fn<DataRepository["estimateMeal"]>(),
+    searchPublicFoods: vi.fn<DataRepository["searchPublicFoods"]>(),
     ...overrides,
   };
 }
@@ -502,5 +503,45 @@ describe("SettingsView seam", () => {
     expect(localSetSpy).not.toHaveBeenCalled();
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(updateSettingsSpy).not.toHaveBeenCalled();
+  });
+
+  it("renders accessible Public Nutrition Datasets switch defaulting off with distinct Owner vs Demo copy and saves via Save targets", async () => {
+    const user = userEvent.setup();
+    const updateSettings = vi
+      .fn<DataRepository["updateSettings"]>()
+      .mockImplementation(async (input) => ({
+        ...input,
+        updatedAt: "2026-12-29T10:00:00.000Z",
+      }));
+
+    const ownerRepo = createStubRepository({ mode: "owner", updateSettings });
+    const { unmount } = render(
+      <SettingsView repository={ownerRepo} loggingOut={false} onLogout={vi.fn<() => void>()} />,
+    );
+    const ownerSwitch = await screen.findByRole("switch", {
+      name: /Enable public nutrition database lookups/i,
+    });
+    expect(ownerSwitch).not.toBeChecked();
+    expect(screen.getByText(/send the food query to Open Food Facts/i)).toBeInTheDocument();
+
+    await user.click(ownerSwitch);
+    expect(ownerSwitch).toBeChecked();
+    await user.click(screen.getByRole("button", { name: "Save targets" }));
+    await waitFor(() =>
+      expect(updateSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ enablePublicDatasets: true }),
+      ),
+    );
+    unmount();
+
+    const demoRepo = createStubRepository({ mode: "demo" });
+    render(
+      <SettingsView repository={demoRepo} loggingOut={false} onLogout={vi.fn<() => void>()} />,
+    );
+    const demoSwitch = await screen.findByRole("switch", {
+      name: /Enable public nutrition database lookups/i,
+    });
+    expect(demoSwitch).not.toBeChecked();
+    expect(screen.getByText(/curated in-memory sample dataset/i)).toBeInTheDocument();
   });
 });

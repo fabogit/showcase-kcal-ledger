@@ -16,6 +16,10 @@ import type {
   SavedFoodListItem,
   UpdateSavedFoodRequest,
 } from "../../shared/savedFoods.ts";
+import type {
+  PublicDatasetSearchRequest,
+  PublicDatasetSearchResponse,
+} from "../../shared/publicFoods.ts";
 import type { UpdateSettingsRequest, UserSettings } from "../../shared/settings.ts";
 
 export type RepositoryMode = "owner" | "demo";
@@ -40,4 +44,8 @@ export interface DataRepository {
   updateSavedFood(id: string, input: UpdateSavedFoodRequest): Promise<SavedFood>;
   deleteSavedFood(id: string): Promise<void>;
   estimateMeal(input: EstimateMealRequest, signal?: AbortSignal): Promise<EstimationResponse>;
+  searchPublicFoods(
+    input: PublicDatasetSearchRequest,
+    signal?: AbortSignal,
+  ): Promise<PublicDatasetSearchResponse>;
 }

@@ -24,9 +24,11 @@ import {
   type SavedFoodFieldErrors,
   type SavedFoodListItem,
 } from "../../shared/savedFoods.ts";
+import type { PublicFoodCandidate } from "../../shared/publicFoods.ts";
 import { ApiError } from "../data/apiError.ts";
 import type { DataRepository } from "../data/repository.ts";
 import { parseStrictNumber } from "./numberParsing.ts";
+import { PublicFoodSearchPanel } from "./PublicFoodSearchPanel.tsx";
 import {
   SavedFoodForm,
   createEmptySavedFoodForm,
@@ -39,6 +41,7 @@ export interface SavedFoodsViewProps {
   repository: DataRepository;
   onUnauthorized?: () => void;
   onOpenDiary?: (targetDate: string) => void;
+  onOpenSettings?: () => void;
 }
 
 type LogScaleMode = "amount" | "serving";
@@ -92,13 +95,39 @@ function buildServingAssumption(
   return `${countLabel} ${unitWord} (${resolvedAmount} ${food.referenceUnit})`;
 }
 
-export function SavedFoodsView({ repository, onUnauthorized, onOpenDiary }: SavedFoodsViewProps) {
+function candidateToSavedFoodFormValues(candidate: PublicFoodCandidate): SavedFoodFormValues {
+  const hasValidServingAmount =
+    candidate.defaultServingAmount !== null && candidate.defaultServingAmount > 0;
+  return {
+    name: candidate.name,
+    referenceAmount: "100",
+    referenceUnit: candidate.referenceUnit,
+    defaultServingAmount: hasValidServingAmount ? String(candidate.defaultServingAmount) : "",
+    defaultServingLabel:
+      hasValidServingAmount && candidate.defaultServingLabel ? candidate.defaultServingLabel : "",
+    kcal: String(candidate.kcal),
+    proteinG: String(candidate.proteinG),
+    carbsG: String(candidate.carbsG),
+    fatG: String(candidate.fatG),
+  };
+}
+
+export function SavedFoodsView({
+  repository,
+  onUnauthorized,
+  onOpenDiary,
+  onOpenSettings,
+}: SavedFoodsViewProps) {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [items, setItems] = useState<SavedFoodListItem[]>([]);
   const [ownerTimeZone, setOwnerTimeZone] = useState("UTC");
+  const [enablePublicDatasets, setEnablePublicDatasets] = useState(false);
+  const [publicImportOpen, setPublicImportOpen] = useState(false);
+  const [importSourceLabel, setImportSourceLabel] = useState<string | null>(null);
   const [initAttempt, setInitAttempt] = useState(0);
+  const importButtonRef = useRef<HTMLButtonElement | null>(null);
 
   const [searchInput, setSearchInput] = useState("");
   const [activeQuery, setActiveQuery] = useState("");
@@ -158,6 +187,7 @@ export function SavedFoodsView({ repository, onUnauthorized, onOpenDiary }: Save
         setActiveQuery("");
         setItems(loadedItems);
         setOwnerTimeZone(settings.timezone);
+        setEnablePublicDatasets(settings.enablePublicDatasets);
         setLoadError(null);
         setSearchError(null);
         setLoading(false);
@@ -273,8 +303,27 @@ export function SavedFoodsView({ repository, onUnauthorized, onOpenDiary }: Save
     setCreateValues(createEmptySavedFoodForm());
     setCreateFieldErrors({});
     setCreateError(null);
+    setImportSourceLabel(null);
+    setPublicImportOpen(false);
     setCreateOpen(true);
     setStatusBanner(null);
+  }
+
+  function handleSelectPublicCandidate(candidate: PublicFoodCandidate) {
+    setCreateValues(candidateToSavedFoodFormValues(candidate));
+    setCreateFieldErrors({});
+    setCreateError(null);
+    setImportSourceLabel(
+      `${candidate.provider === "open_food_facts" ? "Open Food Facts" : "USDA FoodData Central"} #${candidate.externalId}`,
+    );
+    setPublicImportOpen(false);
+    setCreateOpen(true);
+    setStatusBanner(null);
+  }
+
+  function handleClosePublicImport() {
+    setPublicImportOpen(false);
+    importButtonRef.current?.focus();
   }
 
   function handleCreateChange<K extends keyof SavedFoodFormValues>(
@@ -312,6 +361,7 @@ export function SavedFoodsView({ repository, onUnauthorized, onOpenDiary }: Save
         return;
       }
       setCreateOpen(false);
+      setImportSourceLabel(null);
       setStatusBanner({ message: `Saved "${created.name}" to Saved Foods.` });
       await refreshList();
     } catch (error: unknown) {
@@ -701,9 +751,22 @@ export function SavedFoodsView({ repository, onUnauthorized, onOpenDiary }: Save
             </span>
           </div>
           {!createOpen ? (
-            <button type="button" className="m3-btn-filled" onClick={handleOpenCreate}>
-              + New Saved Food
-            </button>
+            <div className="public-food-header-actions">
+              <button
+                ref={importButtonRef}
+                type="button"
+                className="m3-btn-outlined"
+                onClick={() => {
+                  setPublicImportOpen((prev) => !prev);
+                  setStatusBanner(null);
+                }}
+              >
+                Import from public database
+              </button>
+              <button type="button" className="m3-btn-filled" onClick={handleOpenCreate}>
+                + New Saved Food
+              </button>
+            </div>
           ) : null}
         </div>
 
@@ -746,9 +809,50 @@ export function SavedFoodsView({ repository, onUnauthorized, onOpenDiary }: Save
           </div>
         ) : null}
 
+        {publicImportOpen && !createOpen ? (
+          enablePublicDatasets ? (
+            <PublicFoodSearchPanel
+              repository={repository}
+              idPrefix="saved-foods-public-search"
+              title="Import from public database"
+              actionLabel="Inspect & import"
+              onSelectCandidate={handleSelectPublicCandidate}
+              onClose={handleClosePublicImport}
+              onUnauthorized={onUnauthorized}
+              onOpenSettings={onOpenSettings}
+            />
+          ) : (
+            <div className="m3-card-tonal stack-sm">
+              <p className="muted-text">
+                Public nutrition dataset lookups are disabled. Enable them in Settings to search and
+                import foods.
+              </p>
+              <div className="diary-meal-actions">
+                {onOpenSettings ? (
+                  <button type="button" className="m3-btn-filled" onClick={onOpenSettings}>
+                    Open Settings
+                  </button>
+                ) : null}
+                <button type="button" className="m3-btn-outlined" onClick={handleClosePublicImport}>
+                  Close
+                </button>
+              </div>
+            </div>
+          )
+        ) : null}
+
         {createOpen ? (
           <div className="m3-card-tonal stack-md">
-            <h3 className="section-title">New Saved Food</h3>
+            <div className="stack-xs">
+              <h3 className="section-title">
+                {importSourceLabel ? "Inspect & save imported food" : "New Saved Food"}
+              </h3>
+              {importSourceLabel ? (
+                <p className="muted-text">
+                  Pre-filled from {importSourceLabel}. Review and edit before saving.
+                </p>
+              ) : null}
+            </div>
             <SavedFoodForm
               idPrefix="create-saved-food"
               values={createValues}
@@ -761,6 +865,7 @@ export function SavedFoodsView({ repository, onUnauthorized, onOpenDiary }: Save
               onSubmit={handleSubmitCreate}
               onCancel={() => {
                 setCreateOpen(false);
+                setImportSourceLabel(null);
                 setCreateFieldErrors({});
                 setCreateError(null);
               }}

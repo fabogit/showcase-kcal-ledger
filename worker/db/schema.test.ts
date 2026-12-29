@@ -302,6 +302,7 @@ describe("Drizzle schema parity against migrated SQLite database", () => {
       timezone: text("timezone").notNull().default("UTC"),
       defaultEstimationMode: text("default_estimation_mode").notNull().default("hybrid"),
       updatedAt: text("updated_at").notNull(),
+      enablePublicDatasets: integer("enable_public_datasets").notNull().default(0),
     });
     expect(() => assertTableSchemaParity(handle.rawDb, renamedCol)).toThrow(
       /Column parity mismatch/i,
@@ -331,6 +332,7 @@ describe("Drizzle schema parity against migrated SQLite database", () => {
       timezone: text("timezone").notNull().default("UTC"),
       defaultEstimationMode: text("default_estimation_mode").notNull().default("hybrid"),
       updatedAt: text("updated_at").notNull(),
+      enablePublicDatasets: integer("enable_public_datasets").notNull().default(1),
     });
     expect(() => assertTableSchemaParity(handle.rawDb, wrongDefault)).toThrow(
       /Column parity mismatch/i,

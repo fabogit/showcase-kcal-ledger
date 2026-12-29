@@ -33,7 +33,13 @@ import {
   isValidIsoDate,
   roundMacroG,
   shiftIsoDate,
+  type ScaledNutritionResult,
 } from "../../shared/nutrition.ts";
+import {
+  PUBLIC_DATASET_PROVIDER_ID,
+  buildPublicFoodProvenance,
+  type PublicFoodCandidate,
+} from "../../shared/publicFoods.ts";
 import {
   SAVED_FOOD_FIELDS,
   type SavedFoodField,
@@ -66,6 +72,8 @@ import {
   parseSavedFoodFormValues,
   type SavedFoodFormValues,
 } from "./SavedFoodForm.tsx";
+import { PublicFoodScaler } from "./PublicFoodScaler.tsx";
+import { PublicFoodSearchPanel } from "./PublicFoodSearchPanel.tsx";
 
 export interface DiaryViewProps {
   repository: DataRepository;
@@ -259,6 +267,10 @@ export function DiaryView({
   const [estimateNeedsSettings, setEstimateNeedsSettings] = useState(false);
   const [estimateEmptyNotice, setEstimateEmptyNotice] = useState(false);
   const [estimationPreview, setEstimationPreview] = useState<EstimationPreviewState | null>(null);
+  const [publicSearchOpen, setPublicSearchOpen] = useState(false);
+  const [publicSearchCandidate, setPublicSearchCandidate] = useState<PublicFoodCandidate | null>(
+    null,
+  );
   const estimateAbortRef = useRef<AbortController | null>(null);
   const estimateSeqRef = useRef(0);
 
@@ -348,6 +360,8 @@ export function DiaryView({
     setEstimateNeedsSettings(false);
     setEstimateEmptyNotice(false);
     setEstimationPreview(null);
+    setPublicSearchOpen(false);
+    setPublicSearchCandidate(null);
     if (addOpen) {
       setAddOpen(false);
       pendingClientRequestIdRef.current = null;
@@ -1109,6 +1123,8 @@ export function DiaryView({
           : null;
 
       setAddOpen(false);
+      setPublicSearchOpen(false);
+      setPublicSearchCandidate(null);
       setEstimationPreview({
         providerId: response.providerId,
         rawInput: response.rawInput,
@@ -1144,6 +1160,87 @@ export function DiaryView({
         }
       }
     }
+  }
+
+  function handleApplyPublicFoodToNewPreview(
+    candidate: PublicFoodCandidate,
+    scaled: ScaledNutritionResult,
+  ) {
+    if (!snapshot) {
+      return;
+    }
+    const defaultSlot = getDefaultMealSlotForTime(new Date(), snapshot.settings.timezone);
+    const draftItem: DraftMealItem = {
+      key: crypto.randomUUID(),
+      clientRequestId: crypto.randomUUID(),
+      included: true,
+      name: candidate.name,
+      mealSlot: defaultSlot,
+      kcal: String(scaled.kcal),
+      proteinG: String(scaled.proteinG),
+      carbsG: String(scaled.carbsG),
+      fatG: String(scaled.fatG),
+      assumption: buildPublicFoodProvenance(candidate, scaled.loggedAmount),
+      source: "estimated",
+      confidence: candidate.incompleteMacros ? "low" : "high",
+      savedFoodId: null,
+      loggedAmount: scaled.loggedAmount,
+      loggedUnit: candidate.referenceUnit,
+      fieldErrors: {},
+      error: null,
+      savedFoodMissing: false,
+    };
+    setAddOpen(false);
+    setEstimateError(null);
+    setEstimateEmptyNotice(false);
+    setPublicSearchOpen(false);
+    setPublicSearchCandidate(null);
+    setEstimationPreview({
+      providerId: PUBLIC_DATASET_PROVIDER_ID,
+      rawInput: candidate.name,
+      items: [draftItem],
+      hydration: null,
+      confirming: false,
+      summaryError: null,
+    });
+  }
+
+  function handleApplyPublicFoodToPreviewItem(
+    itemKey: string,
+    candidate: PublicFoodCandidate,
+    scaled: ScaledNutritionResult,
+  ) {
+    setEstimationPreview((prev) => {
+      if (!prev) {
+        return prev;
+      }
+      return {
+        ...prev,
+        summaryError: null,
+        items: prev.items.map((item) =>
+          item.key === itemKey
+            ? {
+                ...item,
+                clientRequestId: crypto.randomUUID(),
+                name: candidate.name,
+                kcal: String(scaled.kcal),
+                proteinG: String(scaled.proteinG),
+                carbsG: String(scaled.carbsG),
+                fatG: String(scaled.fatG),
+                assumption: buildPublicFoodProvenance(candidate, scaled.loggedAmount),
+                source: "estimated",
+                confidence: candidate.incompleteMacros ? "low" : "high",
+                savedFoodId: null,
+                loggedAmount: scaled.loggedAmount,
+                loggedUnit: candidate.referenceUnit,
+                fieldErrors: {},
+                error: null,
+                savedFoodMissing: false,
+              }
+            : item,
+        ),
+      };
+    });
   }
 
   function handlePreviewItemChange<
@@ -1750,6 +1847,19 @@ export function DiaryView({
                   ? "Add manually"
                   : "Estimate"}
             </button>
+            {settings.enablePublicDatasets ? (
+              <button
+                type="button"
+                className="m3-btn-outlined"
+                disabled={estimating}
+                onClick={() => {
+                  setPublicSearchCandidate(null);
+                  setPublicSearchOpen((prev) => !prev);
+                }}
+              >
+                Search public database
+              </button>
+            ) : null}
           </div>
           <p className="muted-text">
             Use your device keyboard dictation or type freely. AI estimates are always reviewed
@@ -1776,7 +1886,7 @@ export function DiaryView({
               No meal or hydration items could be extracted from that description. Edit the text or
               add manually.
             </output>
-            <div>
+            <div className="diary-meal-actions">
               <button
                 type="button"
                 className="m3-btn-outlined"
@@ -1787,13 +1897,58 @@ export function DiaryView({
               >
                 Add manually
               </button>
+              {settings.enablePublicDatasets ? (
+                <button
+                  type="button"
+                  className="m3-btn-outlined"
+                  onClick={() => {
+                    setEstimateEmptyNotice(false);
+                    setPublicSearchCandidate(null);
+                    setPublicSearchOpen(true);
+                  }}
+                >
+                  Search public database
+                </button>
+              ) : null}
             </div>
           </div>
+        ) : null}
+
+        {publicSearchOpen && settings.enablePublicDatasets ? (
+          publicSearchCandidate ? (
+            <PublicFoodScaler
+              idPrefix="diary-quick-public-scale"
+              candidate={publicSearchCandidate}
+              confirmLabel="Open in Preview & Confirm"
+              onBack={() => setPublicSearchCandidate(null)}
+              onApply={handleApplyPublicFoodToNewPreview}
+            />
+          ) : (
+            <PublicFoodSearchPanel
+              repository={repository}
+              idPrefix="diary-quick-public-search"
+              title="Search public database"
+              actionLabel="Use in Preview"
+              initialQuery={quickLogText.trim()}
+              onSelectCandidate={(candidate) => setPublicSearchCandidate(candidate)}
+              onClose={() => {
+                setPublicSearchCandidate(null);
+                setPublicSearchOpen(false);
+              }}
+              onUnauthorized={onUnauthorized}
+              onOpenSettings={onOpenSettings}
+            />
+          )
         ) : null}
 
         {estimationPreview ? (
           <EstimationPreview
             preview={estimationPreview}
+            repository={repository}
+            enablePublicDatasets={settings.enablePublicDatasets}
+            onUnauthorized={onUnauthorized}
+            onOpenSettings={onOpenSettings}
+            onApplyPublicFood={handleApplyPublicFoodToPreviewItem}
             onItemFieldChange={handlePreviewItemChange}
             onUnlinkAndRetryItem={handleUnlinkAndRetryItem}
             onHydrationChange={handlePreviewHydrationChange}
