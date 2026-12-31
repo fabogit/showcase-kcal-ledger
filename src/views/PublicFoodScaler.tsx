@@ -136,7 +136,7 @@ export function PublicFoodScaler({
             aria-describedby={preview.error ? errorId : undefined}
             onChange={(event) => setAmountInput(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === "Enter") {
+              if (event.key === "Enter" && !event.nativeEvent.isComposing) {
                 event.preventDefault();
                 event.stopPropagation();
                 if (preview.scaled) {
