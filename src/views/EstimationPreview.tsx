@@ -118,6 +118,9 @@ export function EstimationPreview({
   const [searchingItemKey, setSearchingItemKey] = useState<string | null>(null);
   const [pendingCandidate, setPendingCandidate] = useState<PublicFoodCandidate | null>(null);
   const canSearchPublicFoods = Boolean(enablePublicDatasets && repository && onApplyPublicFood);
+  const isSearchingActive =
+    searchingItemKey !== null &&
+    preview.items.some((item) => item.key === searchingItemKey && item.included);
   const includedTotals = useMemo(() => {
     let kcal = 0;
     let proteinG = 0;
@@ -166,6 +169,9 @@ export function EstimationPreview({
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (isSearchingActive) {
+      return;
+    }
     void onConfirm();
   }
 
@@ -239,9 +245,14 @@ export function EstimationPreview({
                       type="checkbox"
                       checked={item.included}
                       disabled={preview.confirming}
-                      onChange={(event) =>
-                        onItemFieldChange(item.key, "included", event.target.checked)
-                      }
+                      onChange={(event) => {
+                        const nextIncluded = event.target.checked;
+                        if (!nextIncluded && searchingItemKey === item.key) {
+                          setPendingCandidate(null);
+                          setSearchingItemKey(null);
+                        }
+                        onItemFieldChange(item.key, "included", nextIncluded);
+                      }}
                     />
                     <span>Include item {idx + 1}</span>
                   </label>
@@ -550,7 +561,7 @@ export function EstimationPreview({
         <button
           type="submit"
           className="m3-btn-filled"
-          disabled={preview.confirming || totalSelected === 0}
+          disabled={preview.confirming || totalSelected === 0 || isSearchingActive}
         >
           {preview.confirming ? "Saving..." : `Confirm & Save (${totalSelected})`}
         </button>

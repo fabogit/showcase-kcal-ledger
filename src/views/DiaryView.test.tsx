@@ -1912,4 +1912,148 @@ describe("DiaryView UI seam", () => {
       }),
     );
   });
+
+  it("blocks implicit Enter and direct form submit while per-item public food search or scaler is open", async () => {
+    const user = userEvent.setup();
+    const estimateMeal = vi.fn<DataRepository["estimateMeal"]>(async () => ({
+      items: [
+        {
+          name: "Mystery Honey",
+          kcal: 300,
+          proteinG: 0,
+          carbsG: 80,
+          fatG: 0,
+          source: "estimated",
+          mealSlot: "breakfast",
+          confidence: "low",
+          assumption: "Rough guess",
+          savedFoodId: null,
+          loggedAmount: null,
+          loggedUnit: null,
+          macroConsistency: {
+            expectedKcal: 320,
+            deltaKcal: 20,
+            discrepancyRatio: 20 / 300,
+            hasWarning: false,
+          },
+        },
+      ],
+      waterMl: 0,
+      providerId: "gemini",
+      inferredMealSlot: "breakfast",
+      rawInput: "honey",
+      fallbackSuggested: false,
+    }));
+
+    const searchPublicFoods = vi.fn<DataRepository["searchPublicFoods"]>(async (input) => ({
+      query: input.q,
+      items: [
+        {
+          provider: "open_food_facts",
+          externalId: "3017620422003",
+          name: "Rolled Oats",
+          brand: null,
+          referenceAmount: 100,
+          referenceUnit: "g",
+          defaultServingAmount: 50,
+          defaultServingLabel: "1/2 cup",
+          kcal: 389,
+          proteinG: 16.9,
+          carbsG: 66.3,
+          fatG: 6.9,
+          incompleteMacros: false,
+          macroConsistency: {
+            expectedKcal: 395,
+            deltaKcal: 6,
+            discrepancyRatio: 6 / 389,
+            hasWarning: false,
+          },
+        },
+      ],
+      sourcesQueried: ["open_food_facts"],
+      warnings: [],
+    }));
+
+    const createMeal = vi.fn<DataRepository["createMeal"]>(async (payload) => ({
+      id: "meal-enter-1",
+      clientRequestId: payload.clientRequestId,
+      entryDate: payload.entryDate,
+      loggedAt: "2026-06-15T08:30:00.000Z",
+      mealSlot: payload.mealSlot ?? null,
+      name: payload.name,
+      kcal: payload.kcal,
+      proteinG: payload.proteinG,
+      carbsG: payload.carbsG,
+      fatG: payload.fatG,
+      source: payload.source ?? "estimated",
+      assumption: payload.assumption ?? null,
+      rawInput: payload.rawInput ?? null,
+      createdAt: "2026-06-15T08:30:00.000Z",
+      updatedAt: "2026-06-15T08:30:00.000Z",
+      savedFoodId: payload.savedFoodId ?? null,
+      loggedAmount: payload.loggedAmount ?? null,
+      loggedUnit: payload.loggedUnit ?? null,
+    }));
+
+    const repo = createStubRepository({
+      getDailySnapshot: vi.fn<DataRepository["getDailySnapshot"]>(async (date?: string) =>
+        makeSnapshot(date ?? "2026-06-15", [], { enablePublicDatasets: true }),
+      ),
+      estimateMeal,
+      searchPublicFoods,
+      createMeal,
+    });
+
+    render(<DiaryView repository={repo} />);
+    await screen.findByText("0 / 2000 kcal");
+
+    await user.type(screen.getByLabelText("Quick log (text or keyboard dictation)"), "honey");
+    await user.click(screen.getByRole("button", { name: "Estimate" }));
+
+    const previewForm = await screen.findByRole("form", { name: "Estimation preview and confirm" });
+    await user.click(within(previewForm).getByRole("button", { name: "Search public database" }));
+
+    // Confirm & Save must be disabled while the per-item search panel is open.
+    const confirmButton = within(previewForm).getByRole("button", {
+      name: /Confirm & Save \(1\)/i,
+    });
+    expect(confirmButton).toBeDisabled();
+
+    // Direct submit event while panel is open must NOT call createMeal.
+    fireEvent.submit(previewForm);
+    expect(createMeal).not.toHaveBeenCalled();
+
+    // Pressing Enter inside the per-item search input triggers search without submitting preview.
+    const innerSearch = within(previewForm).getByLabelText("Food name or barcode");
+    await user.clear(innerSearch);
+    await user.type(innerSearch, "oat{Enter}");
+
+    await waitFor(() =>
+      expect(searchPublicFoods).toHaveBeenCalledWith({ q: "oat" }, expect.any(AbortSignal)),
+    );
+    expect(await within(previewForm).findByText("Rolled Oats")).toBeInTheDocument();
+    expect(createMeal).not.toHaveBeenCalled();
+    expect(confirmButton).toBeDisabled();
+
+    // Pressing Enter inside the portion scaler applies the item without submitting preview.
+    await user.click(within(previewForm).getByRole("button", { name: "Select Rolled Oats" }));
+    const amountInput = within(previewForm).getByLabelText("Portion amount (g)");
+    await user.clear(amountInput);
+    await user.type(amountInput, "80{Enter}");
+
+    expect(createMeal).not.toHaveBeenCalled();
+    expect(confirmButton).toBeEnabled();
+    expect(within(previewForm).getByDisplayValue("Rolled Oats")).toBeInTheDocument();
+
+    // Unchecking an included item while its per-item search panel is open clears the panel cleanly.
+    await user.click(within(previewForm).getByRole("button", { name: "Search public database" }));
+    expect(within(previewForm).getByLabelText("Food name or barcode")).toBeInTheDocument();
+    await user.click(within(previewForm).getByLabelText("Include item 1"));
+    expect(within(previewForm).queryByLabelText("Food name or barcode")).not.toBeInTheDocument();
+
+    // Re-checking item 1 must NOT restore the previously open search panel.
+    await user.click(within(previewForm).getByLabelText("Include item 1"));
+    expect(within(previewForm).queryByLabelText("Food name or barcode")).not.toBeInTheDocument();
+    expect(confirmButton).toBeEnabled();
+  });
 });
