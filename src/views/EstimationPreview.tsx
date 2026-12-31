@@ -1,10 +1,18 @@
-import { useMemo, type FormEvent } from "react";
+import { useMemo, useState, type FormEvent } from "react";
 import type { MealFieldErrors, MealSlot } from "../../shared/diary.ts";
 import type { EstimationConfidence, EstimationItemSource } from "../../shared/estimation.ts";
-import { checkMacroCalorieConsistency, roundMacroG } from "../../shared/nutrition.ts";
+import {
+  checkMacroCalorieConsistency,
+  roundMacroG,
+  type ScaledNutritionResult,
+} from "../../shared/nutrition.ts";
+import { PUBLIC_DATASET_PROVIDER_ID, type PublicFoodCandidate } from "../../shared/publicFoods.ts";
 import type { ReferenceUnit } from "../../shared/savedFoods.ts";
+import type { DataRepository } from "../data/repository.ts";
 import { parseMealNumbers } from "./MealForm.tsx";
 import { parseStrictInteger } from "./numberParsing.ts";
+import { PublicFoodScaler } from "./PublicFoodScaler.tsx";
+import { PublicFoodSearchPanel } from "./PublicFoodSearchPanel.tsx";
 
 export interface DraftMealItem {
   readonly key: string;
@@ -56,11 +64,23 @@ function getProviderLabel(providerId: string): string {
   if (providerId === "gemini") {
     return "AI estimate";
   }
+  if (providerId === PUBLIC_DATASET_PROVIDER_ID) {
+    return "Public database";
+  }
   return "Draft estimate";
 }
 
 export interface EstimationPreviewProps {
   preview: EstimationPreviewState;
+  repository?: DataRepository;
+  enablePublicDatasets?: boolean;
+  onUnauthorized?: () => void;
+  onOpenSettings?: () => void;
+  onApplyPublicFood?: (
+    itemKey: string,
+    candidate: PublicFoodCandidate,
+    scaled: ScaledNutritionResult,
+  ) => void;
   onItemFieldChange: <
     K extends
       | "included"
@@ -84,12 +104,20 @@ export interface EstimationPreviewProps {
 
 export function EstimationPreview({
   preview,
+  repository,
+  enablePublicDatasets = false,
+  onUnauthorized,
+  onOpenSettings,
+  onApplyPublicFood,
   onItemFieldChange,
   onUnlinkAndRetryItem,
   onHydrationChange,
   onConfirm,
   onDiscard,
 }: EstimationPreviewProps) {
+  const [searchingItemKey, setSearchingItemKey] = useState<string | null>(null);
+  const [pendingCandidate, setPendingCandidate] = useState<PublicFoodCandidate | null>(null);
+  const canSearchPublicFoods = Boolean(enablePublicDatasets && repository && onApplyPublicFood);
   const includedTotals = useMemo(() => {
     let kcal = 0;
     let proteinG = 0;
@@ -396,6 +424,55 @@ export function EstimationPreview({
                     </span>
                   ) : null}
                 </div>
+
+                {canSearchPublicFoods && item.included && repository && onApplyPublicFood ? (
+                  <div className="stack-sm">
+                    {searchingItemKey === item.key ? (
+                      pendingCandidate ? (
+                        <PublicFoodScaler
+                          idPrefix={`${prefix}-public-scale`}
+                          candidate={pendingCandidate}
+                          confirmLabel="Apply to item"
+                          onBack={() => setPendingCandidate(null)}
+                          onApply={(candidate, scaled) => {
+                            onApplyPublicFood(item.key, candidate, scaled);
+                            setPendingCandidate(null);
+                            setSearchingItemKey(null);
+                          }}
+                        />
+                      ) : (
+                        <PublicFoodSearchPanel
+                          repository={repository}
+                          idPrefix={`${prefix}-public-search`}
+                          title="Replace from public database"
+                          actionLabel="Select"
+                          initialQuery={item.name}
+                          onSelectCandidate={(candidate) => setPendingCandidate(candidate)}
+                          onClose={() => {
+                            setPendingCandidate(null);
+                            setSearchingItemKey(null);
+                          }}
+                          onUnauthorized={onUnauthorized}
+                          onOpenSettings={onOpenSettings}
+                        />
+                      )
+                    ) : (
+                      <div>
+                        <button
+                          type="button"
+                          className="m3-btn-outlined"
+                          disabled={preview.confirming}
+                          onClick={() => {
+                            setPendingCandidate(null);
+                            setSearchingItemKey(item.key);
+                          }}
+                        >
+                          Search public database
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ) : null}
 
                 {item.included && consistency?.hasWarning ? (
                   <output className="m3-banner-warning">

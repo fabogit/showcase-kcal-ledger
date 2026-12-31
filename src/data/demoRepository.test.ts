@@ -99,6 +99,7 @@ describe("DemoRepository seam", () => {
       dailyWaterTargetMl: 2400,
       timezone: "UTC",
       defaultEstimationMode: "hybrid",
+      enablePublicDatasets: false,
     });
     await repo.getDailySnapshot();
     const meal = await repo.createMeal({
@@ -138,6 +139,23 @@ describe("DemoRepository seam", () => {
     await repo.deleteSavedFood(food.id);
 
     await repo.estimateMeal({ text: "50g rolled oats", mode: "hybrid" });
+    await expect(repo.searchPublicFoods({ q: "oats" })).rejects.toMatchObject({
+      status: 403,
+      code: "public_datasets_disabled",
+    });
+
+    await repo.updateSettings({
+      dailyKcalTarget: 2100,
+      dailyProteinTargetG: 155,
+      dailyCarbsTargetG: 215,
+      dailyFatTargetG: 68,
+      dailyWaterTargetMl: 2400,
+      timezone: "UTC",
+      defaultEstimationMode: "hybrid",
+      enablePublicDatasets: true,
+    });
+    const publicResults = await repo.searchPublicFoods({ q: "oats" });
+    expect(publicResults.items.length).toBeGreaterThan(0);
 
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(setItemSpy).not.toHaveBeenCalled();
@@ -160,6 +178,7 @@ describe("DemoRepository seam", () => {
         dailyWaterTargetMl: 2000,
         timezone: "UTC",
         defaultEstimationMode: "hybrid",
+        enablePublicDatasets: false,
       }),
     ).rejects.toMatchObject({
       status: 400,
@@ -174,6 +193,7 @@ describe("DemoRepository seam", () => {
       dailyWaterTargetMl: 3000,
       timezone: "Pacific/Auckland",
       defaultEstimationMode: "manual",
+      enablePublicDatasets: false,
     });
 
     expect(Object.is(updated.dailyProteinTargetG, 0)).toBe(true);
@@ -582,5 +602,41 @@ describe("DemoRepository seam", () => {
       (error: unknown) =>
         (error instanceof DOMException || error instanceof Error) && error.name === "AbortError",
     );
+  });
+
+  it("gates searchPublicFoods behind enablePublicDatasets, filters barcode/text in RAM, respects abort, and makes zero fetch calls", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const repo = makeRepo();
+
+    await expect(repo.searchPublicFoods({ q: "oats" })).rejects.toMatchObject({
+      status: 403,
+      code: "public_datasets_disabled",
+    });
+
+    await repo.updateSettings({
+      dailyKcalTarget: 2200,
+      dailyProteinTargetG: 160,
+      dailyCarbsTargetG: 230,
+      dailyFatTargetG: 70,
+      dailyWaterTargetMl: 2500,
+      timezone: "UTC",
+      defaultEstimationMode: "hybrid",
+      enablePublicDatasets: true,
+    });
+
+    const barcodeHit = await repo.searchPublicFoods({ q: "3017620422003" });
+    expect(barcodeHit.items).toHaveLength(1);
+    expect(barcodeHit.items[0]?.name).toBe("Hazelnut Cocoa Spread");
+
+    const mlHit = await repo.searchPublicFoods({ q: "honey", provider: "open_food_facts" });
+    expect(mlHit.items.some((item) => item.referenceUnit === "ml")).toBe(true);
+
+    const aborted = new AbortController();
+    aborted.abort(new DOMException("Cancelled", "AbortError"));
+    await expect(repo.searchPublicFoods({ q: "oats" }, aborted.signal)).rejects.toSatisfy(
+      (err: unknown) => err instanceof Error || err instanceof DOMException,
+    );
+
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });

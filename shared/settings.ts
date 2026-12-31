@@ -21,6 +21,7 @@ export const SETTINGS_FIELDS = [
   "dailyWaterTargetMl",
   "timezone",
   "defaultEstimationMode",
+  "enablePublicDatasets",
 ] as const;
 
 export type SettingsField = (typeof SETTINGS_FIELDS)[number];
@@ -57,6 +58,9 @@ export const UpdateSettingsRequestSchema = z.strictObject({
     .max(100, "Time zone is too long.")
     .refine(isValidIanaTimeZone, "Enter a valid canonical IANA time zone."),
   defaultEstimationMode: EstimationModeSchema,
+  enablePublicDatasets: z.boolean({
+    error: "Public dataset setting must be enabled or disabled.",
+  }),
 });
 export type UpdateSettingsRequest = z.infer<typeof UpdateSettingsRequestSchema>;
 
@@ -79,6 +83,7 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   dailyWaterTargetMl: 2000,
   timezone: "UTC",
   defaultEstimationMode: "hybrid",
+  enablePublicDatasets: false,
   updatedAt: null,
 };
 
@@ -98,6 +103,7 @@ export function normalizeSettingsPayload(input: UpdateSettingsRequest): UpdateSe
     dailyWaterTargetMl: normalizeZero(input.dailyWaterTargetMl),
     timezone: input.timezone,
     defaultEstimationMode: input.defaultEstimationMode,
+    enablePublicDatasets: input.enablePublicDatasets,
   };
 }
 

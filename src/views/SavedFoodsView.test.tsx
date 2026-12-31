@@ -109,6 +109,12 @@ function createStubRepository(overrides: Partial<DataRepository> = {}): DataRepo
     ),
     deleteSavedFood: vi.fn<DataRepository["deleteSavedFood"]>(async () => undefined),
     estimateMeal: vi.fn<DataRepository["estimateMeal"]>(),
+    searchPublicFoods: vi.fn<DataRepository["searchPublicFoods"]>(async (input) => ({
+      query: input.q,
+      items: [],
+      sourcesQueried: ["open_food_facts"],
+      warnings: [],
+    })),
     ...overrides,
   };
 }
@@ -569,5 +575,217 @@ describe("SavedFoodsView UI seam", () => {
 
     await user.click(within(card).getByRole("button", { name: "Confirm delete" }));
     expect(await screen.findByRole("status")).toHaveTextContent(/Deleted "Banana"/i);
+  });
+
+  it("shows opt-in disabled notice with Open Settings link when public datasets are off", async () => {
+    const user = userEvent.setup();
+    const onOpenSettings = vi.fn<() => void>();
+    const searchPublicFoods = vi.fn<DataRepository["searchPublicFoods"]>();
+    const repo = createStubRepository({ searchPublicFoods });
+
+    render(<SavedFoodsView repository={repo} onOpenSettings={onOpenSettings} />);
+    await screen.findByRole("button", { name: "Import from public database" });
+
+    await user.click(screen.getByRole("button", { name: "Import from public database" }));
+    expect(screen.getByText(/Public nutrition dataset lookups are disabled/i)).toBeInTheDocument();
+    expect(searchPublicFoods).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "Open Settings" }));
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it("searches, inspects, edits, handles 409 duplicate, discards stale races, and aborts on unmount", async () => {
+    const user = userEvent.setup();
+    const first = createDeferred<Awaited<ReturnType<DataRepository["searchPublicFoods"]>>>();
+    const second = createDeferred<Awaited<ReturnType<DataRepository["searchPublicFoods"]>>>();
+    const capturedSignals: AbortSignal[] = [];
+
+    const searchPublicFoods = vi
+      .fn<DataRepository["searchPublicFoods"]>()
+      .mockImplementation((_input, signal) => {
+        if (signal) {
+          capturedSignals.push(signal);
+        }
+        return capturedSignals.length === 1 ? first.promise : second.promise;
+      });
+
+    const createSavedFood = vi
+      .fn<DataRepository["createSavedFood"]>()
+      .mockRejectedValueOnce(
+        new ApiError("A Saved Food with this name already exists.", 409, undefined, {
+          name: "A Saved Food with this name already exists.",
+        }),
+      )
+      .mockResolvedValueOnce({
+        id: "sf-imported",
+        name: "Rolled Oats (Mill Co)",
+        normalizedName: "rolled oats (mill co)",
+        referenceAmount: 100,
+        referenceUnit: "g",
+        defaultServingAmount: 50,
+        defaultServingLabel: "50 g",
+        kcal: 389,
+        proteinG: 17,
+        carbsG: 66.3,
+        fatG: 6.9,
+        createdAt: "2026-06-15T08:00:00.000Z",
+        updatedAt: "2026-06-15T08:00:00.000Z",
+      });
+
+    const repo = createStubRepository({
+      getSettings: vi.fn<DataRepository["getSettings"]>(async () => ({
+        ...DEFAULT_USER_SETTINGS,
+        enablePublicDatasets: true,
+      })),
+      searchPublicFoods,
+      createSavedFood,
+    });
+
+    const { unmount } = render(<SavedFoodsView repository={repo} />);
+    await screen.findByRole("button", { name: "Import from public database" });
+    await user.click(screen.getByRole("button", { name: "Import from public database" }));
+
+    const searchBox = screen.getByLabelText("Food name or barcode");
+    expect(searchBox.closest("form")).toBeNull();
+
+    await user.type(searchBox, "old");
+    await user.click(screen.getByRole("button", { name: "Search" }));
+    await user.clear(searchBox);
+    await user.type(searchBox, "oats");
+    await user.click(screen.getByRole("button", { name: "Search" }));
+
+    expect(capturedSignals[0]?.aborted).toBe(true);
+
+    second.resolve({
+      query: "oats",
+      items: [
+        {
+          provider: "open_food_facts",
+          externalId: "123456",
+          name: "Rolled Oats",
+          brand: "Mill Co",
+          referenceAmount: 100,
+          referenceUnit: "g",
+          defaultServingAmount: 50,
+          defaultServingLabel: "50 g",
+          kcal: 389,
+          proteinG: 16.9,
+          carbsG: 66.3,
+          fatG: 6.9,
+          incompleteMacros: true,
+          macroConsistency: {
+            expectedKcal: 395,
+            deltaKcal: 6,
+            discrepancyRatio: 6 / 389,
+            hasWarning: false,
+          },
+        },
+      ],
+      sourcesQueried: ["open_food_facts"],
+      warnings: [],
+    });
+    expect(await screen.findByText("Rolled Oats")).toBeInTheDocument();
+    expect(screen.getByText("Incomplete macros")).toBeInTheDocument();
+
+    // Late older response must NOT overwrite current results.
+    first.resolve({
+      query: "old",
+      items: [
+        {
+          provider: "usda_fdc",
+          externalId: "999",
+          name: "Stale Result Item",
+          brand: null,
+          referenceAmount: 100,
+          referenceUnit: "g",
+          defaultServingAmount: null,
+          defaultServingLabel: null,
+          kcal: 100,
+          proteinG: 1,
+          carbsG: 10,
+          fatG: 1,
+          incompleteMacros: false,
+          macroConsistency: {
+            expectedKcal: 53,
+            deltaKcal: 47,
+            discrepancyRatio: 0.47,
+            hasWarning: true,
+          },
+        },
+      ],
+      sourcesQueried: ["usda_fdc"],
+      warnings: [],
+    });
+    await waitFor(() => expect(screen.queryByText("Stale Result Item")).not.toBeInTheDocument());
+
+    await user.click(screen.getByRole("button", { name: "Inspect & import Rolled Oats" }));
+    const nameInput = screen.getByLabelText("Food name");
+    const proteinInput = screen.getByLabelText("Protein (g)");
+    expect(nameInput).toHaveValue("Rolled Oats");
+    await user.clear(proteinInput);
+    await user.type(proteinInput, "17");
+    await user.click(screen.getByRole("button", { name: "Save food" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/already exists/i);
+    await user.clear(nameInput);
+    await user.type(nameInput, "Rolled Oats (Mill Co)");
+    await user.click(screen.getByRole("button", { name: "Save food" }));
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      /Saved "Rolled Oats \(Mill Co\)" to Saved Foods/i,
+    );
+
+    unmount();
+  });
+
+  it("aborts an active public dataset search when SavedFoodsView unmounts", async () => {
+    const user = userEvent.setup();
+    let capturedSignal: AbortSignal | undefined;
+    const pending = createDeferred<Awaited<ReturnType<DataRepository["searchPublicFoods"]>>>();
+    const repo = createStubRepository({
+      getSettings: vi.fn<DataRepository["getSettings"]>(async () => ({
+        ...DEFAULT_USER_SETTINGS,
+        enablePublicDatasets: true,
+      })),
+      searchPublicFoods: vi.fn<DataRepository["searchPublicFoods"]>((_input, signal) => {
+        capturedSignal = signal;
+        return pending.promise;
+      }),
+    });
+
+    const { unmount } = render(<SavedFoodsView repository={repo} />);
+    await screen.findByRole("button", { name: "Import from public database" });
+    await user.click(screen.getByRole("button", { name: "Import from public database" }));
+    await user.type(screen.getByLabelText("Food name or barcode"), "yogurt");
+    await user.click(screen.getByRole("button", { name: "Search" }));
+    expect(capturedSignal?.aborted).toBe(false);
+
+    unmount();
+    expect(capturedSignal?.aborted).toBe(true);
+  });
+
+  it("aborts an active public dataset search when clicking Close on PublicFoodSearchPanel", async () => {
+    const user = userEvent.setup();
+    let capturedSignal: AbortSignal | undefined;
+    const pending = createDeferred<Awaited<ReturnType<DataRepository["searchPublicFoods"]>>>();
+    const repo = createStubRepository({
+      getSettings: vi.fn<DataRepository["getSettings"]>(async () => ({
+        ...DEFAULT_USER_SETTINGS,
+        enablePublicDatasets: true,
+      })),
+      searchPublicFoods: vi.fn<DataRepository["searchPublicFoods"]>((_input, signal) => {
+        capturedSignal = signal;
+        return pending.promise;
+      }),
+    });
+
+    render(<SavedFoodsView repository={repo} />);
+    await screen.findByRole("button", { name: "Import from public database" });
+    await user.click(screen.getByRole("button", { name: "Import from public database" }));
+    await user.type(screen.getByLabelText("Food name or barcode"), "milk");
+    await user.click(screen.getByRole("button", { name: "Search" }));
+    expect(capturedSignal?.aborted).toBe(false);
+
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    expect(capturedSignal?.aborted).toBe(true);
   });
 });

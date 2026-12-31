@@ -6,6 +6,14 @@ import {
   buildGeminiEstimationJsonSchema,
   extractInteractionOutputText,
 } from "./estimation.ts";
+import {
+  DEFAULT_MAX_RESPONSE_BYTES,
+  HttpResponseTooLargeError,
+  createTimeoutController,
+  isErrorWithName,
+  parseRetryAfterSeconds,
+  readBoundedResponseText,
+} from "./httpClient.ts";
 
 export interface GeminiStructuredRequest {
   readonly model: string;
@@ -28,123 +36,13 @@ export interface CreateGeminiFetchClientOptions {
   readonly browserFetch?: boolean;
 }
 
-const MAX_RETRY_AFTER_SECONDS = 3600;
 const DEFAULT_MISSING_API_KEY_MESSAGE = "AI estimation is not configured on this server.";
 const OVERSIZED_RESPONSE_MESSAGE = "AI estimation returned an oversized response.";
 const GEMINI_RESPONSE_SCHEMA = buildGeminiEstimationJsonSchema();
 
 export const VISIBLE_ASCII_KEY_PATTERN = /^[\x21-\x7E]+$/;
-export const MAX_GEMINI_RESPONSE_BYTES = 512 * 1024;
+export const MAX_GEMINI_RESPONSE_BYTES = DEFAULT_MAX_RESPONSE_BYTES;
 export const MAX_GEMINI_API_KEY_LENGTH = 256;
-
-function parseRetryAfterSeconds(headerValue: string | null): number | undefined {
-  if (!headerValue) {
-    return undefined;
-  }
-  const trimmed = headerValue.trim();
-  if (!/^\d+$/.test(trimmed)) {
-    return undefined;
-  }
-  const parsed = Number.parseInt(trimmed, 10);
-  if (!Number.isFinite(parsed) || parsed < 0) {
-    return undefined;
-  }
-  return Math.min(parsed, MAX_RETRY_AFTER_SECONDS);
-}
-
-function isErrorWithName(error: unknown, name: string): boolean {
-  if (typeof DOMException !== "undefined" && error instanceof DOMException) {
-    return error.name === name;
-  }
-  return error instanceof Error && error.name === name;
-}
-
-function createTimeoutController(
-  timeoutMs: number,
-  callerSignal?: AbortSignal,
-): { signal: AbortSignal; isTimedOut: () => boolean; cleanup: () => void } {
-  const controller = new AbortController();
-  let timedOut = false;
-
-  const timer = setTimeout(() => {
-    timedOut = true;
-    const err = new Error("Estimation request timed out.");
-    err.name = "TimeoutError";
-    controller.abort(err);
-  }, timeoutMs);
-
-  const onCallerAbort = () => {
-    controller.abort(callerSignal?.reason);
-  };
-
-  if (callerSignal) {
-    if (callerSignal.aborted) {
-      clearTimeout(timer);
-      controller.abort(callerSignal.reason);
-      return {
-        signal: controller.signal,
-        isTimedOut: () => false,
-        cleanup: () => undefined,
-      };
-    }
-    callerSignal.addEventListener("abort", onCallerAbort, { once: true });
-  }
-
-  return {
-    signal: controller.signal,
-    isTimedOut: () => timedOut,
-    cleanup: () => {
-      clearTimeout(timer);
-      callerSignal?.removeEventListener("abort", onCallerAbort);
-    },
-  };
-}
-
-async function readBoundedResponseText(response: Response, maxBytes: number): Promise<string> {
-  const contentLengthHeader = response.headers.get("Content-Length");
-  if (contentLengthHeader) {
-    const trimmedLength = contentLengthHeader.trim();
-    if (/^\d+$/.test(trimmedLength)) {
-      const declaredBytes = Number.parseInt(trimmedLength, 10);
-      if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
-        await response.body?.cancel().catch(() => undefined);
-        throw new EstimationProviderError("invalid_output", OVERSIZED_RESPONSE_MESSAGE);
-      }
-    }
-  }
-
-  if (response.body && typeof response.body.getReader === "function") {
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder("utf-8");
-    const parts: string[] = [];
-    let totalBytes = 0;
-
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) {
-          break;
-        }
-        totalBytes += value.byteLength;
-        if (totalBytes > maxBytes) {
-          await reader.cancel().catch(() => undefined);
-          throw new EstimationProviderError("invalid_output", OVERSIZED_RESPONSE_MESSAGE);
-        }
-        parts.push(decoder.decode(value, { stream: true }));
-      }
-      parts.push(decoder.decode());
-      return parts.join("");
-    } finally {
-      reader.releaseLock();
-    }
-  }
-
-  const text = await response.text();
-  if (new TextEncoder().encode(text).byteLength > maxBytes) {
-    throw new EstimationProviderError("invalid_output", OVERSIZED_RESPONSE_MESSAGE);
-  }
-  return text;
-}
 
 /**
  * Thin Web-Standard fetch client for POST https://generativelanguage.googleapis.com/v1/interactions
@@ -174,7 +72,11 @@ export function createGeminiFetchClient(
         );
       }
 
-      const { signal, isTimedOut, cleanup } = createTimeoutController(timeoutMs, request.signal);
+      const { signal, isTimedOut, cleanup } = createTimeoutController(
+        timeoutMs,
+        request.signal,
+        "Estimation request timed out.",
+      );
       try {
         const baseInit: RequestInit = {
           method: "POST",
@@ -238,7 +140,19 @@ export function createGeminiFetchClient(
           );
         }
 
-        const rawText = await readBoundedResponseText(response, maxResponseBytes);
+        let rawText: string;
+        try {
+          rawText = await readBoundedResponseText(
+            response,
+            maxResponseBytes,
+            OVERSIZED_RESPONSE_MESSAGE,
+          );
+        } catch (error) {
+          if (error instanceof HttpResponseTooLargeError) {
+            throw new EstimationProviderError("invalid_output", OVERSIZED_RESPONSE_MESSAGE);
+          }
+          throw error;
+        }
 
         let payload: unknown;
         try {

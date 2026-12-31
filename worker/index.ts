@@ -34,13 +34,32 @@ import {
   UpdateSavedFoodRequestSchema,
   extractSavedFoodFieldErrors,
 } from "../shared/savedFoods.ts";
+import {
+  PUBLIC_DATASETS_DISABLED_MESSAGE,
+  PUBLIC_DATASET_LIMIT_DEFAULT,
+  PUBLIC_DATASET_QUERY_MAX,
+  PublicDatasetAdapterError,
+  PublicDatasetProviderFilterSchema,
+  PublicDatasetSearchRequestSchema,
+  mapPublicDatasetErrorStatus,
+} from "../shared/publicFoods.ts";
 import { UpdateSettingsRequestSchema, extractSettingsFieldErrors } from "../shared/settings.ts";
 import { hmacClientIp, verifyPassphrase } from "./auth/crypto.ts";
 import { isLocalHttpRequest } from "./auth/encoding.ts";
 import { claimRateLimitSlot, releaseRateLimitOnSuccess } from "./auth/rateLimit.ts";
 import { clearOwnerSession, issueOwnerSession, verifyOwnerSession } from "./auth/session.ts";
+import { createOpenFoodFactsAdapter } from "./datasets/openFoodFacts.ts";
+import { executePublicDatasetSearch } from "./datasets/service.ts";
+import type { PublicDatasetAdapter } from "./datasets/types.ts";
+import { createUsdaFdcAdapter } from "./datasets/usdaFdc.ts";
 import { createMealEntry, deleteMealEntry, getDailyDiary, updateMealEntry } from "./diary.ts";
-import { getConfiguredAuthSecrets, getConfiguredGeminiConfig, type AppBindings } from "./env.ts";
+import {
+  getConfiguredAuthSecrets,
+  getConfiguredGeminiConfig,
+  getConfiguredOpenFoodFactsUserAgent,
+  getConfiguredUsdaFdcApiKey,
+  type AppBindings,
+} from "./env.ts";
 import { createGeminiFetchClient, type GeminiStructuredClient } from "./estimation/geminiClient.ts";
 import {
   GEMINI_PROVIDER_ID,
@@ -106,6 +125,20 @@ const mealBodyLimit = bodyLimit({
 
 export interface CreateAppOptions {
   readonly createGeminiClient?: (apiKey: string) => GeminiStructuredClient;
+  readonly createPublicDatasetAdapters?: (env: AppBindings) => readonly PublicDatasetAdapter[];
+}
+
+function buildDefaultPublicDatasetAdapters(env: AppBindings): readonly PublicDatasetAdapter[] {
+  const adapters: PublicDatasetAdapter[] = [
+    createOpenFoodFactsAdapter({
+      userAgent: getConfiguredOpenFoodFactsUserAgent(env),
+    }),
+  ];
+  const usdaApiKey = getConfiguredUsdaFdcApiKey(env);
+  if (usdaApiKey) {
+    adapters.push(createUsdaFdcAdapter({ apiKey: usdaApiKey }));
+  }
+  return adapters;
 }
 
 /**
@@ -114,6 +147,8 @@ export interface CreateAppOptions {
 export function createApp(options: CreateAppOptions = {}): Hono<{ Bindings: AppBindings }> {
   const buildGeminiClient =
     options.createGeminiClient ?? ((apiKey: string) => createGeminiFetchClient({ apiKey }));
+  const buildPublicDatasetAdapters =
+    options.createPublicDatasetAdapters ?? buildDefaultPublicDatasetAdapters;
   const app = new Hono<{ Bindings: AppBindings }>();
 
   app.use("/api/*", secureHeaders());
@@ -483,6 +518,104 @@ export function createApp(options: CreateAppOptions = {}): Hono<{ Bindings: AppB
     }
 
     return c.json({ ok: true, id: parsedId.data });
+  });
+
+  app.get("/api/public-foods/search", requireOwner, async (c) => {
+    const url = new URL(c.req.url);
+    const rawQuery = url.searchParams.get("q") ?? "";
+    if (rawQuery.length > PUBLIC_DATASET_QUERY_MAX) {
+      return c.json(
+        { error: `Search query must be at most ${PUBLIC_DATASET_QUERY_MAX} characters.` },
+        400,
+      );
+    }
+
+    let limit = PUBLIC_DATASET_LIMIT_DEFAULT;
+    if (url.searchParams.has("limit")) {
+      const rawLimit = (url.searchParams.get("limit") ?? "").trim();
+      if (!/^\d+$/.test(rawLimit)) {
+        return c.json({ error: "Limit must be a whole number." }, 400);
+      }
+      limit = Number.parseInt(rawLimit, 10);
+    }
+
+    let providerFilter: "all" | "open_food_facts" | "usda_fdc" = "all";
+    if (url.searchParams.has("provider")) {
+      const parsedProvider = PublicDatasetProviderFilterSchema.safeParse(
+        url.searchParams.get("provider") ?? "",
+      );
+      if (!parsedProvider.success) {
+        return c.json({ error: "Provider must be all, open_food_facts, or usda_fdc." }, 400);
+      }
+      providerFilter = parsedProvider.data;
+    }
+
+    const parsed = PublicDatasetSearchRequestSchema.safeParse({
+      q: rawQuery,
+      limit,
+      provider: providerFilter,
+    });
+    if (!parsed.success) {
+      return c.json(
+        { error: parsed.error.issues[0]?.message ?? "Invalid public food search query." },
+        400,
+      );
+    }
+
+    // Fail-closed opt-in gate BEFORE building adapters or issuing any outbound fetch().
+    const settings = await getOwnerSettings(c.env.DB);
+    if (!settings.enablePublicDatasets) {
+      return c.json(
+        {
+          error: PUBLIC_DATASETS_DISABLED_MESSAGE,
+          code: "public_datasets_disabled",
+        },
+        403,
+      );
+    }
+
+    const startedAt = Date.now();
+    try {
+      const adapters = buildPublicDatasetAdapters(c.env);
+      const response = await executePublicDatasetSearch({
+        query: parsed.data.q,
+        limit: parsed.data.limit ?? PUBLIC_DATASET_LIMIT_DEFAULT,
+        providerFilter: parsed.data.provider ?? "all",
+        adapters,
+        signal: c.req.raw.signal,
+      });
+      return c.json(response);
+    } catch (error) {
+      if (error instanceof PublicDatasetAdapterError) {
+        const statusCode = mapPublicDatasetErrorStatus(error);
+        console.error(
+          JSON.stringify({
+            event: "public_food_search_failed",
+            provider: error.provider,
+            code: error.code,
+            statusCode,
+            latencyMs: Date.now() - startedAt,
+          }),
+        );
+        if (statusCode === 429 && error.retryAfterSeconds !== undefined) {
+          c.header("Retry-After", String(error.retryAfterSeconds));
+          return c.json(
+            {
+              error: error.message,
+              code: error.code,
+              retryAfterSeconds: error.retryAfterSeconds,
+            },
+            429,
+          );
+        }
+        return c.json({ error: error.message, code: error.code }, statusCode);
+      }
+      if (c.req.raw.signal.aborted) {
+        // 499 (Client Closed Request) is outside Hono's StatusCode union; avoid casts.
+        return new Response(null, { status: 499 });
+      }
+      throw error;
+    }
   });
 
   app.post("/api/estimate", requireOwner, mealBodyLimit, async (c) => {

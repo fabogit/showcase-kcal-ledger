@@ -85,6 +85,7 @@ describe("shared settings Zod v4 schemas", () => {
     dailyWaterTargetMl: 2000,
     timezone: "UTC",
     defaultEstimationMode: "hybrid" as const,
+    enablePublicDatasets: false,
   };
 
   it("accepts boundary values and all Estimation Modes", () => {
@@ -97,6 +98,7 @@ describe("shared settings Zod v4 schemas", () => {
         dailyWaterTargetMl: 0,
         timezone: "UTC",
         defaultEstimationMode: "manual",
+        enablePublicDatasets: false,
       }),
     ).toMatchObject({ dailyKcalTarget: 1, dailyWaterTargetMl: 0, defaultEstimationMode: "manual" });
 
@@ -109,6 +111,7 @@ describe("shared settings Zod v4 schemas", () => {
         dailyWaterTargetMl: 15000,
         timezone: "Europe/Rome",
         defaultEstimationMode: "ai_only",
+        enablePublicDatasets: true,
       }),
     ).toMatchObject({
       dailyKcalTarget: 20000,
@@ -118,6 +121,7 @@ describe("shared settings Zod v4 schemas", () => {
       dailyWaterTargetMl: 15000,
       timezone: "Europe/Rome",
       defaultEstimationMode: "ai_only",
+      enablePublicDatasets: true,
     });
 
     expect(UpdateSettingsRequestSchema.safeParse(validPayload).success).toBe(true);
@@ -143,6 +147,9 @@ describe("shared settings Zod v4 schemas", () => {
       { ...validPayload, timezone: "Invalid/Zone" },
       { ...validPayload, timezone: "Etc/UTC" },
       { ...validPayload, defaultEstimationMode: "auto" },
+      { ...validPayload, enablePublicDatasets: "true" },
+      { ...validPayload, enablePublicDatasets: 1 },
+      { ...validPayload, enablePublicDatasets: undefined },
       { ...validPayload, id: 1 },
       { ...validPayload, updatedAt: "2026-12-20T12:00:00.000Z" },
       { ...validPayload, extra: "nope" },
@@ -158,6 +165,7 @@ describe("shared settings Zod v4 schemas", () => {
 
   it("validates UserSettings structurally for cross-engine timezones while keeping UpdateSettingsRequestSchema strict", () => {
     expect(DEFAULT_USER_SETTINGS.timezone).toBe("UTC");
+    expect(DEFAULT_USER_SETTINGS.enablePublicDatasets).toBe(false);
     expect(DEFAULT_USER_SETTINGS.updatedAt).toBeNull();
     expect(UserSettingsSchema.safeParse(DEFAULT_USER_SETTINGS).success).toBe(true);
     expect(

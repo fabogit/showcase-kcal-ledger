@@ -30,6 +30,11 @@ import {
   type UpdateSavedFoodRequest,
 } from "../../shared/savedFoods.ts";
 import {
+  PublicDatasetSearchResponseSchema,
+  type PublicDatasetSearchRequest,
+  type PublicDatasetSearchResponse,
+} from "../../shared/publicFoods.ts";
+import {
   UserSettingsSchema,
   type UpdateSettingsRequest,
   type UserSettings,
@@ -244,5 +249,28 @@ export class ApiRepository implements DataRepository {
       throw await parseErrorResponse(response);
     }
     return parseValidatedJson(response, EstimationResponseSchema, "estimation");
+  }
+
+  async searchPublicFoods(
+    input: PublicDatasetSearchRequest,
+    signal?: AbortSignal,
+  ): Promise<PublicDatasetSearchResponse> {
+    const params = new URLSearchParams();
+    params.set("q", input.q.trim());
+    if (input.limit !== undefined) {
+      params.set("limit", String(input.limit));
+    }
+    if (input.provider !== undefined) {
+      params.set("provider", input.provider);
+    }
+    const response = await fetch(`/api/public-foods/search?${params.toString()}`, {
+      method: "GET",
+      credentials: "same-origin",
+      ...(signal ? { signal } : {}),
+    });
+    if (!response.ok) {
+      throw await parseErrorResponse(response);
+    }
+    return parseValidatedJson(response, PublicDatasetSearchResponseSchema, "public food search");
   }
 }

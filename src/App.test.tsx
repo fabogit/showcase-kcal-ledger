@@ -25,6 +25,7 @@ function makeEmptyDiaryResponse(date = "2026-12-20") {
       dailyWaterTargetMl: 2000,
       timezone: "UTC",
       defaultEstimationMode: "hybrid" as const,
+      enablePublicDatasets: false,
       updatedAt: null,
     },
     summary: {
@@ -118,6 +119,7 @@ describe("App authentication and shell seam", () => {
           dailyWaterTargetMl: 2000,
           timezone: "UTC",
           defaultEstimationMode: "hybrid",
+          enablePublicDatasets: false,
           updatedAt: null,
         });
       }
@@ -199,6 +201,7 @@ describe("App authentication and shell seam", () => {
       dailyWaterTargetMl: 2000,
       timezone: "UTC",
       defaultEstimationMode: "hybrid" as "hybrid" | "ai_only" | "manual",
+      enablePublicDatasets: false,
       updatedAt: null as string | null,
     };
 
@@ -295,6 +298,7 @@ describe("App authentication and shell seam", () => {
           dailyWaterTargetMl: 2000,
           timezone: "UTC",
           defaultEstimationMode: "hybrid",
+          enablePublicDatasets: false,
           updatedAt: null,
         });
       }
@@ -443,6 +447,7 @@ describe("App authentication and shell seam", () => {
           dailyWaterTargetMl: 2000,
           timezone: "UTC",
           defaultEstimationMode: "hybrid",
+          enablePublicDatasets: false,
           updatedAt: null,
         });
       }
@@ -752,6 +757,7 @@ describe("App authentication and shell seam", () => {
           dailyWaterTargetMl: 2000,
           timezone: "UTC",
           defaultEstimationMode: "hybrid",
+          enablePublicDatasets: false,
           updatedAt: null,
         }),
       );

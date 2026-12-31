@@ -25,6 +25,8 @@ export const userSettings = sqliteTable("user_settings", {
   timezone: text("timezone").notNull().default("UTC"),
   defaultEstimationMode: text("default_estimation_mode").notNull().default("hybrid"),
   updatedAt: text("updated_at").notNull(),
+  // Appended strictly after updatedAt to match ALTER TABLE user_settings ADD COLUMN order.
+  enablePublicDatasets: integer("enable_public_datasets").notNull().default(0),
 });
 
 export const savedFoods = sqliteTable("saved_foods", {

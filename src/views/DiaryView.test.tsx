@@ -126,6 +126,12 @@ function createStubRepository(overrides: Partial<DataRepository> = {}): DataRepo
     updateSavedFood: vi.fn<DataRepository["updateSavedFood"]>(),
     deleteSavedFood: vi.fn<DataRepository["deleteSavedFood"]>(),
     estimateMeal: vi.fn<DataRepository["estimateMeal"]>(),
+    searchPublicFoods: vi.fn<DataRepository["searchPublicFoods"]>(async (input) => ({
+      query: input.q,
+      items: [],
+      sourcesQueried: ["open_food_facts"],
+      warnings: [],
+    })),
     ...overrides,
   };
 }
@@ -1677,5 +1683,233 @@ describe("DiaryView UI seam", () => {
     await user.click(screen.getByRole("button", { name: /Confirm & Save \(1\)/i }));
     expect(await screen.findByText("320 / 2000 kcal")).toBeInTheDocument();
     expect(createMeal).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens public food search from Quick Log in manual mode (no AI key), scales safely with overflow guard, and saves via Preview & Confirm", async () => {
+    const user = userEvent.setup();
+    const estimateMeal = vi.fn<DataRepository["estimateMeal"]>();
+    const createMeal = vi.fn<DataRepository["createMeal"]>(async (payload) => ({
+      id: "meal-pub-1",
+      clientRequestId: payload.clientRequestId,
+      entryDate: payload.entryDate,
+      loggedAt: "2026-06-15T10:00:00.000Z",
+      mealSlot: payload.mealSlot ?? null,
+      name: payload.name,
+      kcal: payload.kcal,
+      proteinG: payload.proteinG,
+      carbsG: payload.carbsG,
+      fatG: payload.fatG,
+      source: payload.source ?? "estimated",
+      assumption: payload.assumption ?? null,
+      rawInput: payload.rawInput ?? null,
+      createdAt: "2026-06-15T10:00:00.000Z",
+      updatedAt: "2026-06-15T10:00:00.000Z",
+      savedFoodId: payload.savedFoodId ?? null,
+      loggedAmount: payload.loggedAmount ?? null,
+      loggedUnit: payload.loggedUnit ?? null,
+    }));
+
+    const searchPublicFoods = vi.fn<DataRepository["searchPublicFoods"]>(async (input) => ({
+      query: input.q,
+      items: [
+        {
+          provider: "open_food_facts",
+          externalId: "3017620422003",
+          name: "Rolled Oats",
+          brand: "Mill Co",
+          referenceAmount: 100,
+          referenceUnit: "g",
+          defaultServingAmount: 50,
+          defaultServingLabel: "50 g",
+          kcal: 389,
+          proteinG: 16.9,
+          carbsG: 66.3,
+          fatG: 6.9,
+          incompleteMacros: false,
+          macroConsistency: {
+            expectedKcal: 395,
+            deltaKcal: 6,
+            discrepancyRatio: 6 / 389,
+            hasWarning: false,
+          },
+        },
+      ],
+      sourcesQueried: ["open_food_facts"],
+      warnings: [],
+    }));
+
+    const repo = createStubRepository({
+      getDailySnapshot: vi.fn<DataRepository["getDailySnapshot"]>(async (date?: string) =>
+        makeSnapshot(date ?? "2026-06-15", [], {
+          defaultEstimationMode: "manual",
+          enablePublicDatasets: true,
+        }),
+      ),
+      estimateMeal,
+      searchPublicFoods,
+      createMeal,
+    });
+
+    render(<DiaryView repository={repo} />);
+    await screen.findByText("0 / 2000 kcal");
+
+    await user.click(screen.getByRole("button", { name: "Search public database" }));
+    const queryInput = screen.getByLabelText("Food name or barcode");
+    expect(queryInput.closest("form")).toBeNull();
+    await user.type(queryInput, "oats{Enter}");
+    expect(await screen.findByText("Rolled Oats")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Use in Preview Rolled Oats" }));
+    const amountInput = screen.getByLabelText("Portion amount (g)");
+    await user.clear(amountInput);
+    await user.type(amountInput, "10000");
+    expect(await screen.findByRole("alert")).toHaveTextContent(/exceed the maximum/i);
+    expect(screen.getByRole("button", { name: "Open in Preview & Confirm" })).toBeDisabled();
+
+    await user.clear(amountInput);
+    await user.type(amountInput, "150");
+    await user.click(screen.getByRole("button", { name: "Open in Preview & Confirm" }));
+
+    expect(await screen.findByText("Public database")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Confirm & Save \(1\)/i }));
+
+    await waitFor(() => expect(createMeal).toHaveBeenCalledTimes(1));
+    expect(createMeal).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: "Rolled Oats",
+        kcal: Math.round(389 * 1.5),
+        source: "estimated",
+        savedFoodId: null,
+        loggedAmount: 150,
+        loggedUnit: "g",
+        assumption: "Open Food Facts #3017620422003 (scaled from 100 g to 150 g)",
+      }),
+    );
+    expect(estimateMeal).not.toHaveBeenCalled();
+  });
+
+  it("replaces an item inside an already-open EstimationPreview without nested <form> elements", async () => {
+    const user = userEvent.setup();
+    const estimateMeal = vi.fn<DataRepository["estimateMeal"]>(async () => ({
+      items: [
+        {
+          name: "Mystery Yogurt",
+          kcal: 150,
+          proteinG: 5,
+          carbsG: 15,
+          fatG: 7,
+          source: "estimated",
+          mealSlot: "breakfast",
+          confidence: "low",
+          assumption: "Rough guess",
+          savedFoodId: null,
+          loggedAmount: null,
+          loggedUnit: null,
+          macroConsistency: {
+            expectedKcal: 143,
+            deltaKcal: 7,
+            discrepancyRatio: 7 / 150,
+            hasWarning: false,
+          },
+        },
+      ],
+      waterMl: 0,
+      providerId: "gemini",
+      inferredMealSlot: "breakfast",
+      rawInput: "yogurt",
+      fallbackSuggested: false,
+    }));
+
+    const searchPublicFoods = vi.fn<DataRepository["searchPublicFoods"]>(async (input) => ({
+      query: input.q,
+      items: [
+        {
+          provider: "usda_fdc",
+          externalId: "170886",
+          name: "Greek Yogurt, Plain 2%",
+          brand: null,
+          referenceAmount: 100,
+          referenceUnit: "g",
+          defaultServingAmount: 170,
+          defaultServingLabel: "1 cup",
+          kcal: 73,
+          proteinG: 10,
+          carbsG: 3.6,
+          fatG: 2,
+          incompleteMacros: false,
+          macroConsistency: {
+            expectedKcal: 72,
+            deltaKcal: 1,
+            discrepancyRatio: 1 / 73,
+            hasWarning: false,
+          },
+        },
+      ],
+      sourcesQueried: ["usda_fdc"],
+      warnings: [],
+    }));
+
+    const createMeal = vi.fn<DataRepository["createMeal"]>(async (payload) => ({
+      id: "meal-rep-1",
+      clientRequestId: payload.clientRequestId,
+      entryDate: payload.entryDate,
+      loggedAt: "2026-06-15T08:30:00.000Z",
+      mealSlot: payload.mealSlot ?? null,
+      name: payload.name,
+      kcal: payload.kcal,
+      proteinG: payload.proteinG,
+      carbsG: payload.carbsG,
+      fatG: payload.fatG,
+      source: payload.source ?? "estimated",
+      assumption: payload.assumption ?? null,
+      rawInput: payload.rawInput ?? null,
+      createdAt: "2026-06-15T08:30:00.000Z",
+      updatedAt: "2026-06-15T08:30:00.000Z",
+      savedFoodId: payload.savedFoodId ?? null,
+      loggedAmount: payload.loggedAmount ?? null,
+      loggedUnit: payload.loggedUnit ?? null,
+    }));
+
+    const repo = createStubRepository({
+      getDailySnapshot: vi.fn<DataRepository["getDailySnapshot"]>(async (date?: string) =>
+        makeSnapshot(date ?? "2026-06-15", [], { enablePublicDatasets: true }),
+      ),
+      estimateMeal,
+      searchPublicFoods,
+      createMeal,
+    });
+
+    render(<DiaryView repository={repo} />);
+    await screen.findByText("0 / 2000 kcal");
+
+    await user.type(screen.getByLabelText("Quick log (text or keyboard dictation)"), "yogurt");
+    await user.click(screen.getByRole("button", { name: "Estimate" }));
+
+    const previewForm = await screen.findByRole("form", { name: "Estimation preview and confirm" });
+    await user.click(within(previewForm).getByRole("button", { name: "Search public database" }));
+
+    const innerSearch = within(previewForm).getByLabelText("Food name or barcode");
+    expect(innerSearch.closest("form")).toBe(previewForm);
+    await user.click(within(previewForm).getByRole("button", { name: "Search" }));
+    expect(await within(previewForm).findByText("Greek Yogurt, Plain 2%")).toBeInTheDocument();
+
+    await user.click(
+      within(previewForm).getByRole("button", { name: "Select Greek Yogurt, Plain 2%" }),
+    );
+    await user.click(within(previewForm).getByRole("button", { name: "Apply to item" }));
+
+    await user.click(within(previewForm).getByRole("button", { name: /Confirm & Save \(1\)/i }));
+    await waitFor(() => expect(createMeal).toHaveBeenCalledTimes(1));
+    expect(createMeal).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: "Greek Yogurt, Plain 2%",
+        kcal: Math.round(73 * 1.7),
+        source: "estimated",
+        savedFoodId: null,
+        loggedAmount: 170,
+        loggedUnit: "g",
+        assumption: "USDA FoodData Central #170886 (scaled from 100 g to 170 g)",
+      }),
+    );
   });
 });

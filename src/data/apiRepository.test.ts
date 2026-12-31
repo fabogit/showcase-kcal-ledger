@@ -31,6 +31,7 @@ describe("ApiError and ApiRepository seam", () => {
       dailyWaterTargetMl: 2500,
       timezone: "Europe/Rome",
       defaultEstimationMode: "hybrid",
+      enablePublicDatasets: false,
       updatedAt: "2026-12-20T12:00:00.000Z",
     };
 
@@ -69,6 +70,7 @@ describe("ApiError and ApiRepository seam", () => {
       dailyWaterTargetMl: 3000,
       timezone: "America/New_York",
       defaultEstimationMode: "manual" as const,
+      enablePublicDatasets: true,
     };
     const saved = { ...payload, updatedAt: "2026-12-20T14:00:00.000Z" };
 
@@ -120,6 +122,7 @@ describe("ApiError and ApiRepository seam", () => {
       dailyWaterTargetMl: 2000,
       timezone: "Europe/Kyiv",
       defaultEstimationMode: "hybrid" as const,
+      enablePublicDatasets: false,
       updatedAt: "2026-12-20T14:30:00.000Z",
     };
 
@@ -145,6 +148,7 @@ describe("ApiError and ApiRepository seam", () => {
         dailyWaterTargetMl: 2000,
         timezone: "Custom/PersistedZone",
         defaultEstimationMode: "hybrid",
+        enablePublicDatasets: false,
       }),
     ).resolves.toEqual({ ...crossEngineResponse, timezone: "Custom/PersistedZone" });
 
@@ -166,6 +170,7 @@ describe("ApiError and ApiRepository seam", () => {
         dailyWaterTargetMl: 2000,
         timezone: "UTC",
         defaultEstimationMode: "hybrid",
+        enablePublicDatasets: false,
         updatedAt: null,
       },
       summary: {
@@ -331,6 +336,7 @@ describe("ApiError and ApiRepository seam", () => {
         dailyWaterTargetMl: 2000,
         timezone: "UTC",
         defaultEstimationMode: "hybrid",
+        enablePublicDatasets: false,
         updatedAt: null,
       },
       summary: {
@@ -638,5 +644,70 @@ describe("ApiError and ApiRepository seam", () => {
     await expect(repository.estimateMeal({ text: "oats", mode: "ai_only" })).rejects.toBeInstanceOf(
       ApiError,
     );
+  });
+
+  it("queries GET /api/public-foods/search with URL encoding, AbortSignal, Zod validation, and error codes", async () => {
+    const validResponse = {
+      query: "rolled oats",
+      items: [
+        {
+          provider: "open_food_facts",
+          externalId: "3017620422003",
+          name: "Rolled Oats",
+          brand: "Mill Co",
+          referenceAmount: 100,
+          referenceUnit: "g",
+          defaultServingAmount: 50,
+          defaultServingLabel: "50 g",
+          kcal: 389,
+          proteinG: 16.9,
+          carbsG: 66.3,
+          fatG: 6.9,
+          incompleteMacros: false,
+          macroConsistency: {
+            expectedKcal: 395,
+            deltaKcal: 6,
+            discrepancyRatio: 6 / 389,
+            hasWarning: false,
+          },
+        },
+      ],
+      sourcesQueried: ["open_food_facts"],
+      warnings: [],
+    };
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(jsonResponse(validResponse, 200))
+      .mockResolvedValueOnce(
+        jsonResponse({ error: "Disabled", code: "public_datasets_disabled" }, 403),
+      )
+      .mockResolvedValueOnce(jsonResponse({ query: "oats", items: "bad" }, 200));
+
+    const repository = new ApiRepository();
+    const controller = new AbortController();
+    await expect(
+      repository.searchPublicFoods(
+        { q: " rolled oats ", limit: 5, provider: "open_food_facts" },
+        controller.signal,
+      ),
+    ).resolves.toEqual(validResponse);
+
+    expect(fetchSpy).toHaveBeenNthCalledWith(
+      1,
+      "/api/public-foods/search?q=rolled+oats&limit=5&provider=open_food_facts",
+      {
+        method: "GET",
+        credentials: "same-origin",
+        signal: controller.signal,
+      },
+    );
+
+    await expect(repository.searchPublicFoods({ q: "oats" })).rejects.toMatchObject({
+      name: "ApiError",
+      status: 403,
+      code: "public_datasets_disabled",
+    });
+
+    await expect(repository.searchPublicFoods({ q: "oats" })).rejects.toBeInstanceOf(ApiError);
   });
 });

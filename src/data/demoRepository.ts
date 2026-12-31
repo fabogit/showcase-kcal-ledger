@@ -41,6 +41,14 @@ import {
 import { computeDailySummary, getLocalDateString } from "../../shared/nutrition.ts";
 import { canonicalizeIsoDateTime } from "../../shared/primitives.ts";
 import {
+  PUBLIC_DATASETS_DISABLED_MESSAGE,
+  PUBLIC_DATASET_LIMIT_DEFAULT,
+  PublicDatasetSearchRequestSchema,
+  type PublicDatasetProviderId,
+  type PublicDatasetSearchRequest,
+  type PublicDatasetSearchResponse,
+} from "../../shared/publicFoods.ts";
+import {
   CreateSavedFoodRequestSchema,
   DEFAULT_SERVING_AMOUNT_REQUIRED_ERROR,
   SAVED_FOOD_DUPLICATE_NAME_ERROR,
@@ -64,7 +72,7 @@ import {
   type UserSettings,
 } from "../../shared/settings.ts";
 import { ApiError } from "./apiError.ts";
-import { createDemoSeedState } from "./demoFixtures.ts";
+import { DEMO_PUBLIC_FOOD_CATALOG, createDemoSeedState } from "./demoFixtures.ts";
 import type { DataRepository } from "./repository.ts";
 
 const MISSING_DEMO_AI_KEY_MESSAGE =
@@ -641,5 +649,63 @@ export class DemoRepository implements DataRepository {
       }
       throw error;
     }
+  }
+
+  async searchPublicFoods(
+    input: PublicDatasetSearchRequest,
+    signal?: AbortSignal,
+  ): Promise<PublicDatasetSearchResponse> {
+    if (signal?.aborted) {
+      throw createAbortError(signal);
+    }
+
+    const parsed = PublicDatasetSearchRequestSchema.safeParse(input);
+    if (!parsed.success) {
+      throw new ApiError(
+        parsed.error.issues[0]?.message ?? "Invalid public food search query.",
+        400,
+      );
+    }
+
+    if (!this.settings.enablePublicDatasets) {
+      throw new ApiError(
+        PUBLIC_DATASETS_DISABLED_MESSAGE,
+        403,
+        undefined,
+        undefined,
+        "public_datasets_disabled",
+      );
+    }
+
+    const normalizedQuery = normalizeSavedFoodName(parsed.data.q);
+    const limit = parsed.data.limit ?? PUBLIC_DATASET_LIMIT_DEFAULT;
+    const providerFilter = parsed.data.provider ?? "all";
+    const sourcesQueried: PublicDatasetProviderId[] =
+      providerFilter === "all" ? ["open_food_facts", "usda_fdc"] : [providerFilter];
+
+    const matched = DEMO_PUBLIC_FOOD_CATALOG.filter((candidate) => {
+      if (providerFilter !== "all" && candidate.provider !== providerFilter) {
+        return false;
+      }
+      if (candidate.externalId === parsed.data.q) {
+        return true;
+      }
+      const haystack = normalizeSavedFoodName(
+        candidate.brand ? `${candidate.name} ${candidate.brand}` : candidate.name,
+      );
+      return haystack.includes(normalizedQuery);
+    })
+      .slice(0, limit)
+      .map((candidate) => ({
+        ...candidate,
+        macroConsistency: { ...candidate.macroConsistency },
+      }));
+
+    return {
+      query: parsed.data.q,
+      items: matched,
+      sourcesQueried,
+      warnings: [],
+    };
   }
 }

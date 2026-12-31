@@ -1,6 +1,9 @@
 import { Hono } from "hono";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { checkMacroCalorieConsistency } from "../shared/nutrition.ts";
+import { PublicDatasetAdapterError } from "../shared/publicFoods.ts";
 import { hashPassphrase } from "./auth/crypto.ts";
+import type { PublicDatasetAdapter } from "./datasets/types.ts";
 import { GLOBAL_BUCKET_KEY, LOCKOUT_SECONDS } from "./auth/rateLimit.ts";
 import {
   createSessionToken,
@@ -561,6 +564,7 @@ describe("Worker HTTP boundary seam", () => {
           dailyWaterTargetMl: 2500,
           timezone: "UTC",
           defaultEstimationMode: "hybrid",
+          enablePublicDatasets: false,
         }),
       }),
       createEnv(),
@@ -616,6 +620,7 @@ describe("Worker HTTP boundary seam", () => {
       dailyWaterTargetMl: 2000,
       timezone: "UTC",
       defaultEstimationMode: "hybrid",
+      enablePublicDatasets: false,
       updatedAt: null,
     });
 
@@ -633,6 +638,7 @@ describe("Worker HTTP boundary seam", () => {
         dailyWaterTargetMl: 2000,
         timezone: "UTC",
         defaultEstimationMode: "hybrid",
+        enablePublicDatasets: false,
       }),
       createEnv(),
     );
@@ -651,6 +657,7 @@ describe("Worker HTTP boundary seam", () => {
         dailyWaterTargetMl: 0,
         timezone: "Europe/Rome",
         defaultEstimationMode: "manual",
+        enablePublicDatasets: true,
       }),
       createEnv(),
     );
@@ -664,6 +671,7 @@ describe("Worker HTTP boundary seam", () => {
       dailyWaterTargetMl: 0,
       timezone: "Europe/Rome",
       defaultEstimationMode: "manual",
+      enablePublicDatasets: true,
     });
 
     const countAfterUpdates = dbHandle.rawDb
@@ -708,6 +716,7 @@ describe("Worker HTTP boundary seam", () => {
         dailyWaterTargetMl: 2000,
         timezone: "UTC",
         defaultEstimationMode: "hybrid",
+        enablePublicDatasets: false,
         pad: "x".repeat(5000),
       }),
       createEnv(),
@@ -737,6 +746,7 @@ describe("Worker HTTP boundary seam", () => {
       dailyWaterTargetMl: 2000,
       timezone: "UTC",
       defaultEstimationMode: "hybrid",
+      enablePublicDatasets: false,
     };
 
     for (const badZone of ["Invalid/Zone", "US/Eastern", "utc", "Etc/UTC"]) {
@@ -805,6 +815,7 @@ describe("Worker HTTP boundary seam", () => {
       dailyWaterTargetMl: 1800,
       timezone: "UTC",
       defaultEstimationMode: "hybrid",
+      enablePublicDatasets: false,
       updatedAt: null,
     });
     expect(warnSpy).toHaveBeenCalledTimes(2);
@@ -840,6 +851,7 @@ describe("Worker HTTP boundary seam", () => {
         dailyWaterTargetMl: 2000,
         timezone: "UTC",
         defaultEstimationMode: "hybrid",
+        enablePublicDatasets: false,
       }),
       failingEnv,
     );
@@ -848,6 +860,183 @@ describe("Worker HTTP boundary seam", () => {
     const putText = await putRes.text();
     expect(JSON.parse(putText)).toEqual({ error: "Internal server error" });
     expect(putText).not.toContain("SQLITE_CORRUPT");
+  });
+
+  it("enforces fail-closed opt-in gating, partial warnings, status mapping, zero D1 writes, and log hygiene on GET /api/public-foods/search", async () => {
+    const offCandidate = {
+      provider: "open_food_facts" as const,
+      externalId: "3017620422003",
+      name: "Rolled Oats",
+      brand: "Mill Co",
+      referenceAmount: 100 as const,
+      referenceUnit: "g" as const,
+      defaultServingAmount: 50,
+      defaultServingLabel: "50 g",
+      kcal: 389,
+      proteinG: 16.9,
+      carbsG: 66.3,
+      fatG: 6.9,
+      incompleteMacros: false,
+      macroConsistency: checkMacroCalorieConsistency(389, 16.9, 66.3, 6.9),
+    };
+
+    const offSearch = vi.fn<PublicDatasetAdapter["search"]>(async () => [
+      offCandidate,
+      offCandidate,
+    ]);
+    const usdaSearch = vi.fn<PublicDatasetAdapter["search"]>(async () => {
+      throw new PublicDatasetAdapterError(
+        "usda_fdc",
+        "timeout",
+        "USDA FoodData Central timed out.",
+      );
+    });
+
+    let activeAdapters: readonly PublicDatasetAdapter[] = [
+      { id: "open_food_facts", search: offSearch },
+      { id: "usda_fdc", search: usdaSearch },
+    ];
+    const datasetApp = createApp({
+      createPublicDatasetAdapters: () => activeAdapters,
+    });
+
+    const unauthRes = await datasetApp.fetch(
+      new Request("https://kcal-ledger.example.workers.dev/api/public-foods/search?q=oats"),
+      createEnv(),
+    );
+    expect(unauthRes.status).toBe(401);
+    expect(offSearch).not.toHaveBeenCalled();
+
+    const cookieVal = await loginAndGetCookie();
+
+    const disabledRes = await datasetApp.fetch(
+      new Request("https://kcal-ledger.example.workers.dev/api/public-foods/search?q=oats", {
+        headers: { Cookie: `${SESSION_COOKIE_NAME}=${cookieVal}` },
+      }),
+      createEnv(),
+    );
+    expect(disabledRes.status).toBe(403);
+    await expect(disabledRes.json()).resolves.toMatchObject({
+      code: "public_datasets_disabled",
+    });
+    expect(offSearch).not.toHaveBeenCalled();
+    expect(usdaSearch).not.toHaveBeenCalled();
+
+    const enableRes = await datasetApp.fetch(
+      makeSettingsPutRequest(cookieVal, {
+        dailyKcalTarget: 2000,
+        dailyProteinTargetG: 150,
+        dailyCarbsTargetG: 220,
+        dailyFatTargetG: 70,
+        dailyWaterTargetMl: 2000,
+        timezone: "UTC",
+        defaultEstimationMode: "hybrid",
+        enablePublicDatasets: true,
+      }),
+      createEnv(),
+    );
+    expect(enableRes.status).toBe(200);
+
+    for (const qs of [
+      "",
+      "?q=%20%20",
+      `?q=${"a".repeat(101)}`,
+      "?q=oats&limit=0",
+      "?q=oats&limit=16",
+      "?q=oats&provider=bad",
+    ]) {
+      const badRes = await datasetApp.fetch(
+        new Request(`https://kcal-ledger.example.workers.dev/api/public-foods/search${qs}`, {
+          headers: { Cookie: `${SESSION_COOKIE_NAME}=${cookieVal}` },
+        }),
+        createEnv(),
+      );
+      expect(badRes.status, `expected 400 for query string ${qs}`).toBe(400);
+    }
+
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const partialRes = await datasetApp.fetch(
+      new Request(
+        "https://kcal-ledger.example.workers.dev/api/public-foods/search?q=secret-oat-query",
+        { headers: { Cookie: `${SESSION_COOKIE_NAME}=${cookieVal}` } },
+      ),
+      createEnv(),
+    );
+    expect(partialRes.status).toBe(200);
+    expect(partialRes.headers.get("Cache-Control")).toBe("no-store");
+    const partialBody = (await partialRes.json()) as {
+      query: string;
+      items: unknown[];
+      sourcesQueried: string[];
+      warnings: Array<{ provider: string; code: string }>;
+    };
+    expect(partialBody.query).toBe("secret-oat-query");
+    expect(partialBody.items).toHaveLength(1);
+    expect(partialBody.sourcesQueried).toEqual(["open_food_facts", "usda_fdc"]);
+    expect(partialBody.warnings).toMatchObject([{ provider: "usda_fdc", code: "timeout" }]);
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(warnSpy.mock.calls)).toContain("public_food_search_partial_warning");
+    expect(JSON.stringify(warnSpy.mock.calls)).not.toContain("secret-oat-query");
+
+    expect(
+      (dbHandle.rawDb.prepare("SELECT COUNT(*) AS c FROM saved_foods").get() as { c: number }).c,
+    ).toBe(0);
+    expect(
+      (dbHandle.rawDb.prepare("SELECT COUNT(*) AS c FROM meal_entries").get() as { c: number }).c,
+    ).toBe(0);
+    expect(
+      (dbHandle.rawDb.prepare("SELECT COUNT(*) AS c FROM hydration_entries").get() as { c: number })
+        .c,
+    ).toBe(0);
+
+    activeAdapters = [{ id: "open_food_facts", search: offSearch }];
+    const unconfiguredRes = await datasetApp.fetch(
+      new Request(
+        "https://kcal-ledger.example.workers.dev/api/public-foods/search?q=oats&provider=usda_fdc",
+        { headers: { Cookie: `${SESSION_COOKIE_NAME}=${cookieVal}` } },
+      ),
+      createEnv(),
+    );
+    expect(unconfiguredRes.status).toBe(503);
+    await expect(unconfiguredRes.json()).resolves.toMatchObject({
+      code: "provider_not_configured",
+    });
+
+    warnSpy.mockClear();
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    activeAdapters = [
+      {
+        id: "open_food_facts",
+        search: async () => {
+          throw new PublicDatasetAdapterError(
+            "open_food_facts",
+            "rate_limited",
+            "Rate limited",
+            60,
+            429,
+          );
+        },
+      },
+    ];
+    const rateRes = await datasetApp.fetch(
+      new Request(
+        "https://kcal-ledger.example.workers.dev/api/public-foods/search?q=secret-rate-query",
+        {
+          headers: { Cookie: `${SESSION_COOKIE_NAME}=${cookieVal}` },
+        },
+      ),
+      createEnv(),
+    );
+    expect(rateRes.status).toBe(429);
+    expect(rateRes.headers.get("Retry-After")).toBe("60");
+    await expect(rateRes.json()).resolves.toMatchObject({
+      code: "rate_limited",
+      retryAfterSeconds: 60,
+    });
+    expect(warnSpy).not.toHaveBeenCalled();
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(errorSpy.mock.calls)).toContain("public_food_search_failed");
+    expect(JSON.stringify(errorSpy.mock.calls)).not.toContain("secret-rate-query");
   });
 
   async function loginAndGetCookie(): Promise<string> {
